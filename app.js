@@ -16114,6 +16114,13 @@ function mrmsFollowPan(paneId) {
     if (Math.abs(lat - st.center[0]) > 3 || Math.abs(lon - st.center[1]) > 4.5) loadMrmsSevere(paneId, st.product, { quiet: true });
 }
 
+// The only Level III / Level II imagery offered: correlation coefficient, the
+// one moment NCEP's site radar does not serve. Its own reflectivity, velocity,
+// hydrometeor class and precip look better than NODD's (Rodney, 2026-12-06, and
+// the same finding in June), so the decoder keeps the others but the menu does
+// not offer them, and a saved display holding one does not bring it back.
+const L3_OFFERED = /^[NL][0A1B23]C$/;
+
 // Level III products with a tilt in their name (N0B, NAG, N1H…); HHC, DVL,
 // EET, DAA and DTA are single-layer products and get no tilt control.
 const L3_TILTABLE = /^N[0A1B23][BGCXKSHU]$/;
@@ -16902,7 +16909,7 @@ function applyPaneRestore(paneId) {
     try {
         if (conf.gibs) {
             loadGibsLive(paneId, conf.gibs);
-        } else if (conf.l3 && conf.l3.station && conf.l3.product) {
+        } else if (conf.l3 && conf.l3.station && conf.l3.product && L3_OFFERED.test(conf.l3.product)) {
             loadL3Radar(paneId, conf.l3.station, conf.l3.product);
         } else if (conf.radarVisible && conf.radarProduct) {
             // NEXRAD site radar: show the product's layer + (re)point its tiles
@@ -18085,6 +18092,9 @@ function initSyncButton() {
 // date when you ship something users would notice — a "NEW" dot shows until the
 // user opens the panel (tracked in localStorage by the newest release date).
 const CHANGELOG = [
+    { date: 'Dec 6, 2026 (update 3)', items: [
+        '<b>NODD trimmed to CC.</b> The site radar (top of the RADAR group) has sharper reflectivity, velocity, hydrometeor class and precipitation than the NODD Level III versions, so those NODD items are gone, along with NODD SRM, ZDR, KDP, VIL, echo tops and Level II ZDR. <b>Correlation Coefficient</b> stays, from Level III (with tilts) and Level II super-res, because the site radar does not offer CC. MRMS rotation tracks and MESH, storm tracks, meso/TVS markers and the VAD are unchanged.'
+    ]},
     { date: 'Dec 6, 2026 (update 2)', items: [
         '<b>MRMS rotation tracks and hail size.</b> A new <b>MRMS SEVERE</b> group under RADAR overlays the national MRMS grids, updated every 2 minutes and about 1.5 minutes behind real time: <b>rotation tracks</b> at 0-2 km (30 min, 60 min, 4 h) and 3-6 km (60 min), and <b>MESH</b> maximum expected hail size (60 min, 4 h, 24 h). They draw over the radar, follow the map when you pan, and each has its color key. Rotation tracks are in units of 10<sup>-3</sup> s<sup>-1</sup>; roughly 10 and up is notable, 20 and up strong.',
         '<b>More Level III products:</b> Hydrometeor Classification (with tilts, including hail classes), Hybrid Hydrometeor Classification, Digital VIL, Enhanced Echo Tops, and One-Hour and Storm-Total Precipitation. Every Level III overlay now shows a color key, and stepping velocity up to the 1.8° tilt falls back to 2.4° when the scan strategy skips 1.8°.'
@@ -18593,11 +18603,9 @@ const USER_GUIDE = [
         <h3>Reflectivity (National vs SITE)</h3>
         <p><b>Reflectivity</b> shows the national mosaic until you pick a site in the SITE selector — then it switches to that site’s super-resolution base reflectivity. <b>Velocity, Hydrometeor Class, Storm Total Precip,</b> and <b>One-Hour Precip</b> are site products (SITE badge) and follow the selected site.</p>
         <h3>Dual-pol / NODD Level III (multi-tilt)</h3>
-        <p>The <b>NODD (Level III)</b> products — <b>Reflectivity, Velocity, Storm Relative Motion, Correlation Coefficient, Differential Reflectivity (ZDR), Specific Differential Phase (KDP), Hydrometeor Classification, Hybrid Hydrometeor Classification, Digital VIL, Enhanced Echo Tops</b> and the digital <b>One-Hour</b> and <b>Storm-Total Precipitation</b> — are decoded straight from the NEXRAD Level III archive for the selected site, and each shows its own color key.</p>
+        <p><b>Correlation Coefficient (CC)</b> is decoded straight from the NEXRAD Level III archive (NODD) for the selected site, with a color key, and in super-res from Level II. It is the one dual-pol moment the site radar does not serve; for reflectivity, velocity, hydrometeor class and precipitation use the site radar items above it, which are sharper.</p>
         <ul>
-            <li>A <b>tilt stepper</b> appears on the panel: step up/down through elevation angles. CC/ZDR/KDP cover the lowest four cuts (0.5&deg; / 0.9&deg; / 1.3&deg; / 1.8&deg;); SRM steps 0.5&deg; &rarr; 0.9&deg; &rarr; 1.3&deg; &rarr; 2.4&deg;.</li>
-            <li>Reflectivity, velocity and hydrometeor class step through the same tilts; velocity falls back from 1.8&deg; to 2.4&deg; when the scan strategy skips 1.8&deg;. The hybrid class, VIL, echo tops and precipitation are single-layer products, so no stepper appears.</li>
-            <li><b>Hydrometeor Classification</b> marks hail with rain in red, and large and giant hail (when the radar classifies them) in dark red and magenta. <b>Enhanced Echo Tops</b> are in thousands of feet.</li>
+            <li>A <b>tilt stepper</b> appears on the panel: step CC up/down through the lowest four cuts (0.5&deg; / 0.9&deg; / 1.3&deg; / 1.8&deg;).</li>
             <li>If a tilt isn’t in the radar’s current scan strategy, the log says so plainly.</li>
             <li>The <b>VAD Wind Profile</b> shows the radar-derived wind profile above the site.</li>
             <li><b>Meso/TVS and Hail Index markers</b> plot the radar’s own detected circulations and hail signatures.</li>
