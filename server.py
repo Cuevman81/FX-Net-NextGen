@@ -200,22 +200,8 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
             # NEXRAD Level III (NODD) -> radar overlay / storm tracks / VAD / meso,
             # via the Vercel decoder so local and prod stay identical.
             try:
-                qs = parse_qs(urlparse(self.path).query)
-                station = qs.get('station', ['KDGX'])[0].upper()
-                product = qs.get('product', ['N0B'])[0].upper()
-                try:
-                    offset = max(0, min(int(qs.get('offset', ['0'])[0]), 19))
-                except ValueError:
-                    offset = 0
                 rl3 = load_api('radar-l3.py', 'radar_l3')
-                if product in ('NST', 'STORMTRACK'):
-                    result = rl3.build_storm_attr(station)
-                elif product in ('NVW', 'VAD'):
-                    result = rl3.build_vad(station)
-                elif product in ('NMD', 'MESO'):
-                    result = rl3.build_meso(station)
-                else:
-                    result = rl3.build_radar(station, product, offset)
+                result = rl3.route(parse_qs(urlparse(self.path).query))
                 self._send_json(result)
             except Exception as e:
                 self._send_json({'success': False, 'error': str(e)}, 500)

@@ -153,6 +153,102 @@ for _base, _variants in {'N0B': ('NAB', 'N1B', 'NBB', 'N2B', 'N3B'),
 for _v in ('NAS', 'N1S', 'NBS', 'N2S', 'N3S'):
     V16[_v] = V16['N0S']
 
+# ── Derived Level III products whose data levels are NOT scale*code+offset ──
+# Encodings read from each product's own threshold halfwords (31-46) and checked
+# on live KGWX files 2026-12-06:
+#  - Hydrometeor class (165 N0H / 177 HHC): categorical codes in steps of 10.
+#  - Digital VIL (134 DVL): linear below a log-start code, then exponential;
+#    scales are NEXRAD 16-bit floats. The two segments meet at the log-start
+#    code (0.198 vs 0.193 kg/m2) and code 254 is ~80 kg/m2, which confirms it.
+#  - Enhanced echo tops (135 EET): (code & mask - offset) / scale in kft; the
+#    high bit flags a top limited by the highest elevation scanned.
+#  - 1-h / storm-total precip (170 DAA / 172 DTA): (code - offset) / scale in
+#    0.01 in, scale and offset as IEEE float32 halfword pairs.
+# gate_km: DVL and EET use 1 km bins, the others 0.25 km (bins x gate = 230-460 km).
+SPECIAL = {
+    'N0H': dict(kind='cat', gate_km=0.25, name='Hydrometeor Classification', units=''),
+    'HHC': dict(kind='cat', gate_km=0.25, name='Hybrid Hydrometeor Classification', units=''),
+    'DVL': dict(kind='dvl', gate_km=1.0,  name='Digital VIL',               units='kg/m2'),
+    'EET': dict(kind='eet', gate_km=1.0,  name='Enhanced Echo Tops',        units='kft'),
+    'DAA': dict(kind='acc', gate_km=0.25, name='One-Hour Precipitation',    units='in'),
+    'DTA': dict(kind='acc', gate_km=0.25, name='Storm Total Precipitation', units='in'),
+}
+for _v in ('NAH', 'N1H', 'NBH', 'N2H', 'N3H'):
+    SPECIAL[_v] = SPECIAL['N0H']
+# Hydrometeor classes. Thresholds are the codes themselves, so a class gets its
+# own color; the labels go to the legend.
+HC_CLASSES = [(10, 'Biological', (155, 155, 155)), (20, 'Ground clutter', (95, 95, 95)),
+              (30, 'Ice crystals', (230, 170, 255)), (40, 'Dry snow', (120, 170, 255)),
+              (50, 'Wet snow', (40, 90, 230)), (60, 'Light-mod rain', (110, 230, 110)),
+              (70, 'Heavy rain', (0, 150, 0)), (80, 'Big drops', (255, 235, 0)),
+              (90, 'Graupel', (240, 170, 90)), (100, 'Hail + rain', (255, 40, 40)),
+              (110, 'Large hail', (180, 0, 0)), (120, 'Giant hail', (255, 0, 255)),
+              (140, 'Unknown', (60, 30, 90)), (150, 'Range folded', (120, 0, 150))]
+STOPS['HC'] = [(c, rgb) for c, _, rgb in HC_CLASSES]
+STOPS['DVL'] = [(1, (100, 100, 100)), (5, (60, 130, 220)), (10, (0, 200, 220)), (15, (0, 200, 0)),
+                (20, (0, 140, 0)), (25, (255, 235, 0)), (30, (240, 170, 0)), (40, (255, 90, 0)),
+                (50, (220, 0, 0)), (60, (160, 0, 0)), (70, (255, 0, 255)), (80, (255, 255, 255))]
+STOPS['EET'] = [(5, (100, 100, 100)), (10, (60, 130, 220)), (15, (0, 200, 220)), (20, (0, 200, 0)),
+                (25, (0, 140, 0)), (30, (255, 235, 0)), (35, (240, 170, 0)), (40, (255, 90, 0)),
+                (45, (220, 0, 0)), (50, (160, 0, 0)), (55, (255, 0, 255)), (60, (180, 120, 255)),
+                (65, (255, 255, 255))]
+STOPS['ACC'] = [(0.01, (180, 230, 255)), (0.1, (100, 190, 255)), (0.25, (30, 120, 255)),
+                (0.5, (0, 200, 0)), (0.75, (0, 140, 0)), (1.0, (255, 235, 0)), (1.5, (240, 170, 0)),
+                (2.0, (255, 90, 0)), (2.5, (220, 0, 0)), (3.0, (160, 0, 0)), (4.0, (255, 0, 255)),
+                (6.0, (255, 255, 255))]
+
+
+def nexrad_f16(v):
+    """NEXRAD 16-bit float (sign, 5-bit exponent, 10-bit fraction)."""
+    s, e, f = (v >> 15) & 1, (v >> 10) & 0x1F, v & 0x3FF
+    x = 2.0 ** (e - 16) * (1 + f / 1024.0) if e else 2.0 ** -15 * (f / 1024.0)
+    return -x if s else x
+
+
+def special_values(kind, codes, th):
+    """Physical values for a SPECIAL product from its codes and thresholds."""
+    c = codes.astype(np.float32)
+    if kind == 'cat':
+        return np.where(codes > 0, c, np.nan)
+    if kind == 'dvl':
+        lin_s, lin_o, log_start = nexrad_f16(th[0]), nexrad_f16(th[1]), th[2]
+        log_s, log_o = nexrad_f16(th[3]), nexrad_f16(th[4])
+        v = np.where(c < log_start, (c - lin_o) / lin_s, np.exp((c - log_o) / log_s))
+        return np.where(codes >= 2, v, np.nan)
+    if kind == 'eet':
+        mask, scale, off = th[0] or 0x7F, th[1] or 1, th[2]
+        v = ((codes & mask).astype(np.float32) - off) / scale
+        return np.where((codes & mask) >= 2, v, np.nan)
+    if kind == 'acc':
+        f32 = lambda a, b: struct.unpack('>f', struct.pack('>HH', a, b))[0]
+        scale, off = f32(th[0], th[1]), f32(th[2], th[3])
+        if not scale:
+            raise ValueError('precipitation scale missing')
+        return np.where(codes > 0, (c - off) / scale * 0.01, np.nan)
+    raise ValueError(f'unknown kind {kind}')
+
+
+def product_stops(product):
+    sp = SPECIAL.get(product)
+    if sp:
+        return STOPS['HC'] if sp['kind'] == 'cat' else STOPS['DVL'] if sp['kind'] == 'dvl' else STOPS['EET'] if sp['kind'] == 'eet' else STOPS['ACC']
+    return STOPS[product]
+
+
+def legend_for(product):
+    """[[label, '#rrggbb'], ...] for the client's color key."""
+    hexc = lambda rgb: '#%02x%02x%02x' % rgb
+    if product in V16:
+        ladder = ['+64', '+50', '+36', '+26', '+20', '+10', '+1', '0', '-10', '-20', '-26', '-36', '-50', '-64', 'RF']
+        return [[lab, hexc(rgb)] for lab, rgb in zip(ladder, SRM_PALETTE[1:])]
+    sp = SPECIAL.get(product)
+    if sp and sp['kind'] == 'cat':
+        return [[name, hexc(rgb)] for _, name, rgb in HC_CLASSES]
+    stops = product_stops(product) if (sp or product in STOPS) else None
+    if stops is None:
+        return []
+    return [[('%g' % v), hexc(rgb)] for v, rgb in stops]
+
 
 def fetch_latest_key(station, product, offset=0):
     """Newest key for a station/product, or the offset-th scan back (0 = latest).
@@ -183,7 +279,7 @@ def fetch_latest_key(station, product, offset=0):
 
 
 def decode_l3(raw, product):
-    cal = CAL[product]
+    cal = CAL.get(product) or SPECIAL[product]
     pdb, lat, lon, sym = _pdb_and_buf(raw)
     el = struct.unpack_from('>h', raw, pdb + 40)[0] / 10.0
     prod_time = _read_prod_time(raw, pdb)
@@ -205,7 +301,11 @@ def decode_l3(raw, product):
         row = np.frombuffer(sym, np.uint8, nbytes, off)
         off += nbytes
         codes[r, :min(nbytes, num_bins)] = row[:num_bins]
-    vals = np.where(codes >= 2, cal['scale'] * codes.astype(np.float32) + cal['offset'], np.nan)
+    if product in SPECIAL:
+        th = [struct.unpack_from('>H', raw, pdb + (n - 10) * 2)[0] for n in range(31, 47)]
+        vals = special_values(SPECIAL[product]['kind'], codes, th)
+    else:
+        vals = np.where(codes >= 2, cal['scale'] * codes.astype(np.float32) + cal['offset'], np.nan)
     return dict(lat=lat, lon=lon, el=el, num_bins=num_bins, num_rad=num_rad,
                 gate_km=cal['gate_km'], max_range=num_bins * cal['gate_km'],
                 az=az, data=vals, name=cal['name'], units=cal['units'], time=prod_time)
@@ -273,7 +373,7 @@ def render(dec, product):
     del ri, gi, inside
 
     # palette indices: 0 = transparent, 1..N = color buckets
-    stops = STOPS[product]
+    stops = product_stops(product)
     thr = np.array([s[0] for s in stops], dtype=np.float32)
     bucket = np.clip(np.digitize(grid, thr), 0, len(stops))   # 0 below first threshold
     valid = ~np.isnan(grid) & (grid >= thr[0])
@@ -659,7 +759,7 @@ def build_radar(station, product, offset=0):
         raise ValueError('invalid station')
     if _L2_RE.match(product):
         return build_l2(station, product, offset)   # callers that route here directly (server.py)
-    if product not in CAL and product not in V16:
+    if product not in CAL and product not in V16 and product not in SPECIAL:
         raise ValueError(f'unsupported product {product}')
     # High-res storm-relative velocity, derived from base velocity. The native
     # 16-level SRM exists only at 0.5° (N0S), so that's the only tilt with a
@@ -673,6 +773,11 @@ def build_radar(station, product, offset=0):
             if product != 'N0S' or offset:
                 raise ValueError(f'SRM tilt unavailable: {e}')
     key = fetch_latest_key(station, product, offset)
+    if not key and product == 'NBG':
+        # 1.8 deg super-res velocity is not in every VCP; the next cut up is the
+        # conventional product 99 (N2U, same encoding). Seen at KGWX in VCP 212.
+        product = 'N2U'
+        key = fetch_latest_key(station, product, offset)
     if not key:
         raise ValueError(f'no recent {product} data for {station}')
     req = urllib.request.Request(f"{L3_BUCKET}/{key}", headers={'User-Agent': 'FXNet-Proxy/1.0'})
@@ -691,7 +796,7 @@ def build_radar(station, product, offset=0):
         meta = {
             'station': station, 'product': product, 'name': dec['name'], 'units': dec['units'],
             'elevation': dec['el'], 'time': dec['time'], 'max_range_km': dec['max_range'],
-            'key': key,
+            'key': key, 'legend': legend_for(product),
         }
     return {
         'success': True,
@@ -915,6 +1020,199 @@ def build_l2(station, product, offset=0):
     }
 
 
+# ═══════════════════════════════════════════════════════════════════════════════
+# MRMS severe products (rotation tracks, MESH) from the NODD bucket
+# ═══════════════════════════════════════════════════════════════════════════════
+# Gzipped GRIB2, a new file every 2 min, posted ~1.5 min after valid time
+# (measured 2026-12-06). One message per file: grid template 3.0 (regular
+# lat/lon, row 0 = north edge, west->east), data template 5.41 (PNG packing:
+# value = (R + X * 2^E) / 10^D). Rotation tracks are 14000x7000 at 0.005 deg in
+# units of 10^-3 s^-1; MESH is 7000x3500 at 0.01 deg in mm (-1/-3 = no data /
+# outside coverage). The PNG decodes in ~0.1-0.4 s; only a region around the
+# requested point is rendered, reprojected to Mercator rows so the swaths line
+# up with the radar under them.
+MRMS_BUCKET = 'https://noaa-mrms-pds.s3.amazonaws.com'
+MRMS = {
+    'MROT30':    ('RotationTrack30min_00.50',    'Rotation Track 0-2 km, 30 min',  '10^-3 s^-1', 'ROT'),
+    'MROT60':    ('RotationTrack60min_00.50',    'Rotation Track 0-2 km, 60 min',  '10^-3 s^-1', 'ROT'),
+    'MROT240':   ('RotationTrack240min_00.50',   'Rotation Track 0-2 km, 4 h',     '10^-3 s^-1', 'ROT'),
+    'MROTML60':  ('RotationTrackML60min_00.50',  'Rotation Track 3-6 km, 60 min',  '10^-3 s^-1', 'ROT'),
+    'MMESH60':   ('MESH_Max_60min_00.50',        'MESH (max hail size), 60 min',   'in', 'MESH'),
+    'MMESH240':  ('MESH_Max_240min_00.50',       'MESH (max hail size), 4 h',      'in', 'MESH'),
+    'MMESH1440': ('MESH_Max_1440min_00.50',      'MESH (max hail size), 24 h',     'in', 'MESH'),
+}
+# Rotation tracks draw over reflectivity, so their colors avoid its green-
+# yellow-red ramp: blue to violet to magenta to white. Values under 6 are the
+# noise floor that covers every rain area and are left transparent.
+STOPS['ROT'] = [(6, (120, 175, 255)), (8, (60, 100, 255)), (10, (130, 50, 255)), (12, (200, 0, 255)),
+                (15, (255, 0, 200)), (20, (255, 120, 230)), (25, (255, 255, 255)), (35, (0, 255, 255))]
+# MESH also avoids the reflectivity ramp. Under 0.5 in is left off: it covers
+# every thunderstorm and is well below severe size.
+STOPS['MESH'] = [(0.5, (150, 235, 255)), (0.75, (80, 170, 255)), (1.0, (40, 90, 255)), (1.25, (120, 50, 255)),
+                 (1.5, (180, 0, 255)), (1.75, (235, 0, 220)), (2.0, (255, 70, 170)), (2.5, (255, 170, 220)),
+                 (3.0, (255, 255, 255)), (4.0, (0, 255, 255))]
+MRMS_HALF_LON, MRMS_HALF_LAT = 8.0, 5.5
+
+
+def _sign_mag16(b):
+    """GRIB2 sign-and-magnitude 16-bit integer."""
+    v = ((b[0] & 0x7F) << 8) | b[1]
+    return -v if b[0] & 0x80 else v
+
+
+def grib2_sections(b):
+    """{section number: bytes} for a single-message GRIB2 edition 2 file."""
+    if b[:4] != b'GRIB' or b[7] != 2:
+        raise ValueError('not GRIB2')
+    out, i = {}, 16
+    while i < len(b) - 4 and b[i:i + 4] != b'7777':
+        length, num = struct.unpack_from('>IB', b, i)
+        if length < 5:
+            raise ValueError('bad GRIB2 section')
+        out[num] = b[i:i + length]
+        i += length
+    return out
+
+
+def decode_mrms(b):
+    """GRIB2 lat/lon grid with PNG packing -> (values float32 [rows, cols], grid, valid datetime)."""
+    S = grib2_sections(b)
+    s1, s3, s5, s7 = S[1], S[3], S[5], S[7]
+    y, mo, d, h, mi, sec = struct.unpack_from('>HBBBBB', s1, 12)
+    if struct.unpack_from('>H', s3, 12)[0] != 0:
+        raise ValueError('unsupported MRMS grid template')
+    ni, nj = struct.unpack_from('>II', s3, 30)
+    la1, lo1 = struct.unpack_from('>ii', s3, 46)
+    di, dj = struct.unpack_from('>II', s3, 63)
+    if struct.unpack_from('>H', s5, 9)[0] != 41 or S.get(6, b'\0\0\0\0\0\xff')[5] != 255:
+        raise ValueError('unsupported MRMS packing')
+    R = struct.unpack_from('>f', s5, 11)[0]
+    E, D = _sign_mag16(s5[15:17]), _sign_mag16(s5[17:19])
+    Image.MAX_IMAGE_PIXELS = None              # 98 M pixels is the real grid size
+    X = np.asarray(Image.open(io.BytesIO(s7[5:])))
+    if X.shape != (nj, ni):
+        raise ValueError('MRMS grid size mismatch')
+    lon1 = lo1 / 1e6 - 360.0 if lo1 / 1e6 > 180 else lo1 / 1e6
+    grid = dict(lat1=la1 / 1e6, lon1=lon1, dlat=dj / 1e6, dlon=di / 1e6, ni=ni, nj=nj)
+    return X, (R, E, D), grid, datetime(y, mo, d, h, mi, sec, tzinfo=timezone.utc)
+
+
+def mrms_region(X, rED, grid, lat, lon):
+    """Crop around (lat, lon), scale to physical values. Returns (vals, lat_n, lat_s, lon_w, lon_e)."""
+    lat_n = min(grid['lat1'], lat + MRMS_HALF_LAT)
+    lat_s = max(grid['lat1'] - (grid['nj'] - 1) * grid['dlat'], lat - MRMS_HALF_LAT)
+    lon_w = max(grid['lon1'], lon - MRMS_HALF_LON)
+    lon_e = min(grid['lon1'] + (grid['ni'] - 1) * grid['dlon'], lon + MRMS_HALF_LON)
+    if lat_n <= lat_s or lon_e <= lon_w:
+        raise ValueError('point is outside the MRMS CONUS grid')
+    r0 = int(round((grid['lat1'] - lat_n) / grid['dlat']))
+    r1 = int(round((grid['lat1'] - lat_s) / grid['dlat'])) + 1
+    c0 = int(round((lon_w - grid['lon1']) / grid['dlon']))
+    c1 = int(round((lon_e - grid['lon1']) / grid['dlon'])) + 1
+    R, E, D = rED
+    vals = (R + X[r0:r1, c0:c1].astype(np.float32) * (2.0 ** E)) / (10.0 ** D)
+    lat_n = grid['lat1'] - r0 * grid['dlat']
+    lat_s = grid['lat1'] - (r1 - 1) * grid['dlat']
+    lon_w = grid['lon1'] + c0 * grid['dlon']
+    lon_e = grid['lon1'] + (c1 - 1) * grid['dlon']
+    return vals, lat_n, lat_s, lon_w, lon_e
+
+
+def mercator_rows(lat_n, lat_s, nrows_src, nrows_out):
+    """Source row for each output row so the image is linear in Web Mercator y."""
+    my = lambda la: math.log(math.tan(math.pi / 4 + math.radians(la) / 2))
+    ys = np.linspace(my(lat_n), my(lat_s), nrows_out)
+    lats = np.degrees(2 * np.arctan(np.exp(ys)) - math.pi / 2)
+    rows = np.round((lat_n - lats) / ((lat_n - lat_s) / (nrows_src - 1))).astype(np.int32)
+    return np.clip(rows, 0, nrows_src - 1)
+
+
+def mrms_key(folder, offset=0):
+    """offset-th newest key (0 = latest). Tries a short listing of the last half
+    hour first (a full day is ~400 keys), then all of today, then yesterday."""
+    now = datetime.now(timezone.utc)
+    hdr = {'User-Agent': 'FXNet-Proxy/1.0'}
+    def listing(day, after=None):
+        url = f'{MRMS_BUCKET}/?list-type=2&prefix=CONUS/{folder}/{day}/'
+        if after:
+            url += f'&start-after=CONUS/{folder}/{day}/MRMS_{folder}_{after}.grib2.gz'
+        xml = _urlopen(urllib.request.Request(url, headers=hdr), 15).read().decode()
+        return sorted(re.findall(r'<Key>([^<]+\.grib2\.gz)</Key>', xml))
+    today = now.strftime('%Y%m%d')
+    keys = listing(today, (now - timedelta(minutes=30 + 2 * offset)).strftime('%Y%m%d-%H%M%S'))
+    if len(keys) <= offset:
+        keys = listing(today)
+    if len(keys) <= offset:
+        keys = listing((now - timedelta(days=1)).strftime('%Y%m%d')) + keys
+    if len(keys) <= offset:
+        raise ValueError(f'no recent MRMS {folder}')
+    return keys[-1 - offset]
+
+
+@_budgeted
+def build_mrms(product, lat, lon, offset=0):
+    folder, name, units, scale = MRMS[product]
+    key = mrms_key(folder, offset)
+    raw = _urlopen(urllib.request.Request(f'{MRMS_BUCKET}/{key}', headers={'User-Agent': 'FXNet-Proxy/1.0'}), 20).read()
+    import gzip
+    X, rED, grid, valid = decode_mrms(gzip.decompress(raw))
+    vals, lat_n, lat_s, lon_w, lon_e = mrms_region(X, rED, grid, lat, lon)
+    del X
+    if scale == 'MESH':
+        vals = np.where(vals > 0, vals / 25.4, np.nan)      # mm -> in; -1/-3 are no data
+    stops = STOPS[scale]
+    thr = np.array([v for v, _ in stops], np.float32)
+    out_h = int(round(vals.shape[0] * 1.12))               # Mercator stretches rows a little at these latitudes
+    vals = vals[mercator_rows(lat_n, lat_s, vals.shape[0], out_h)]
+    idx = np.where(np.nan_to_num(vals, nan=-1) >= thr[0], np.clip(np.digitize(vals, thr), 0, len(stops)), 0).astype(np.uint8)
+    png = _palette_png(idx, [(0, 0, 0)] + [c for _, c in stops])
+    peak = float(np.nanmax(vals)) if np.isfinite(vals).any() else 0.0
+    return {
+        'success': True,
+        'image': 'data:image/png;base64,' + base64.b64encode(png).decode(),
+        'coordinates': [[lon_w, lat_n], [lon_e, lat_n], [lon_e, lat_s], [lon_w, lat_s]],
+        'meta': {'product': product, 'name': name, 'units': units, 'time': valid.strftime('%Y-%m-%d %H:%M:%SZ'),
+                 'center': [round(lat, 2), round(lon, 2)], 'peak': round(peak, 2),
+                 'legend': [[('%g' % v), '#%02x%02x%02x' % c] for v, c in stops], 'key': key},
+    }
+
+
+def route(qs):
+    """Query dict -> result dict. Shared by the Vercel handler and server.py, so
+    local and production dispatch the same way."""
+    station = qs.get('station', ['KDGX'])[0].upper()
+    product = qs.get('product', ['N0B'])[0].upper()
+    # Both go straight into the S3 listing prefix; a bad value only
+    # yields an empty listing, but reject it up front like raob.py does.
+    if not _STATION_RE.match(station) or not _PRODUCT_RE.match(product):
+        raise ValueError('bad station/product')
+    try:
+        offset = max(0, min(int(qs.get('offset', ['0'])[0]), 19))
+    except ValueError:
+        offset = 0
+    if product in MRMS:
+        try:
+            lat = max(15.0, min(60.0, float(qs.get('lat', ['33'])[0])))
+            lon = max(-135.0, min(-55.0, float(qs.get('lon', ['-90'])[0])))
+        except ValueError:
+            raise ValueError('bad lat/lon')
+        result = build_mrms(product, lat, lon, offset)
+    elif product in ('NST', 'STORMTRACK'):
+        result = build_storm_attr(station)
+    elif product in ('NVW', 'VAD'):
+        result = build_vad(station)
+    elif product in ('NMD', 'MESO'):
+        result = build_meso(station)
+    elif _L2_RE.match(product):
+        result = build_l2(station, product, offset)
+    else:
+        result = build_radar(station, product, offset)
+    meta = result.get('meta') if isinstance(result, dict) else None
+    if meta is not None and 'legend' not in meta:
+        meta['legend'] = legend_for(L2_MOMENT[product[2]][1] if _L2_RE.match(product) else product)
+    return result
+
+
 class handler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         # Uptime monitors probe with HEAD by default. Answer with headers only —
@@ -928,27 +1226,7 @@ class handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         try:
-            qs = parse_qs(urlparse(self.path).query)
-            station = qs.get('station', ['KDGX'])[0].upper()
-            product = qs.get('product', ['N0B'])[0].upper()
-            # Both go straight into the S3 listing prefix; a bad value only
-            # yields an empty listing, but reject it up front like raob.py does.
-            if not _STATION_RE.match(station) or not _PRODUCT_RE.match(product):
-                raise ValueError('bad station/product')
-            try:
-                offset = max(0, min(int(qs.get('offset', ['0'])[0]), 19))
-            except ValueError:
-                offset = 0
-            if product in ('NST', 'STORMTRACK'):
-                result = build_storm_attr(station)
-            elif product in ('NVW', 'VAD'):
-                result = build_vad(station)
-            elif product in ('NMD', 'MESO'):
-                result = build_meso(station)
-            elif _L2_RE.match(product):
-                result = build_l2(station, product, offset)
-            else:
-                result = build_radar(station, product, offset)
+            result = route(parse_qs(urlparse(self.path).query))
             body = json.dumps(result).encode()
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')

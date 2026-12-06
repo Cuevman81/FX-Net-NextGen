@@ -1390,6 +1390,9 @@ function initMap(paneId) {
         });
         isSyncingMaps = false;
     });
+    // Synced panes move with jumpTo, which also fires moveend, so each pane
+    // re-centres its own MRMS box.
+    map.on('moveend', () => mrmsFollowPan(paneId));
 
     // Pane click — set active
     const paneEl = document.querySelector(`.pane[data-pane="${paneId}"]`);
@@ -11711,6 +11714,10 @@ function getPaneLegend(paneId) {
             ? ` · SM ${Math.round(l3m.storm_dir)}°/${Math.round(l3m.storm_spd)}kt` : '';
         rows.push({ label: `${l3m.source === 'Level II' ? 'L2' : 'L3'} ${l3m.name || paneL3[paneId].product} · ${paneL3[paneId].station}${l3suffix}${sm}`, color: '#33c27a' });
     }
+    if (isLayerVisible(map, 'mrms-sev-layer') && paneMrmsSev[paneId]) {
+        const mm = paneMrmsSev[paneId].meta || {};
+        rows.push({ label: `MRMS ${mm.name || paneMrmsSev[paneId].product}${mm.time ? ` · ${String(mm.time).substring(11, 16)}Z` : ''}`, color: '#ff5ad1' });
+    }
     // Hazards
     add(isLayerVisible(map, 'spc-day1-fill'), 'SPC DAY 1 OUTLOOK', '#ff4d4d', 'spcOutlook');
     add(isLayerVisible(map, 'spc-day2-fill'), 'SPC DAY 2 OUTLOOK', '#ff4d4d', 'spcOutlook');
@@ -13404,6 +13411,7 @@ function productItemActiveOn(pid, item) {
         // Same moment (3rd char) and same source family (N = Level III, L = Level II).
         isActive = isLayerVisible(map, 'radar-l3-layer') && !!have && have.charAt(2) === want.charAt(2) && have.charAt(0) === want.charAt(0);
     }
+    else if (layer === 'mrms-sev') isActive = isLayerVisible(map, 'mrms-sev-layer') && (paneMrmsSev[pid] || {}).product === item.getAttribute('data-mrms');
     else if (layer === 'storm-attr') isActive = isLayerVisible(map, 'storm-attr-cell');
     else if (layer === 'nodd-meso') isActive = isLayerVisible(map, 'meso-circ');
     else if (layer === 'radar-ref') isActive = isLayerVisible(map, 'radar-layer') || isLayerVisible(map, 'site-bref-layer');
@@ -13912,6 +13920,14 @@ function initProductSidebar() {
             }
 
             // ─── Radar ───
+            if (layer === 'mrms-sev') {
+                const product = item.getAttribute('data-mrms');
+                if (item.classList.contains('active')) clearMrmsSevere(activePaneId);
+                else await loadMrmsSevere(activePaneId, product);
+                updateSidebarToActivePane();
+                return;
+            }
+
             if (layer === 'radar-l3') {
                 const product = item.getAttribute('data-l3');
                 const wasActive = item.classList.contains('active');
@@ -16026,6 +16042,7 @@ async function loadL3Radar(paneId, station, product, opts = {}) {
         }
         map.setLayoutProperty('radar-l3-layer', 'visibility', 'visible');
         paneL3[paneId] = { station, product, meta: data.meta };
+        updateRadarLegend(paneId);
         // Age by the scan's own time, not the download: a stalled bucket must read STALE.
         // meta.time is 'YYYY-MM-DD HH:MM:SSZ' - the space breaks Date.parse in Safari.
         const scanMs = Date.parse(String(data.meta?.time || '').replace(' ', 'T'));
@@ -16039,11 +16056,74 @@ async function loadL3Radar(paneId, station, product, opts = {}) {
     }
 }
 
+// ─── MRMS severe overlays (rotation tracks, MESH) ───
+// National 2-min grids decoded server-side for a ~16 x 11 deg box around the
+// pane's centre (same /api/radar-l3 function, MRMS branch). The box is reloaded
+// when the pane pans out of its middle, and every 2 min for a new grid.
+const paneMrmsSev = {};       // pid -> { product, center: [lat, lon], meta }
+const mrmsInFlight = {};
+function mrmsCenterFor(map) {
+    const c = map.getCenter();
+    return [Math.round(c.lat * 2) / 2, Math.round(c.lng * 2) / 2];   // 0.5 deg, so panes share the edge cache
+}
+async function loadMrmsSevere(paneId, product, opts = {}) {
+    const map = maps[paneId];
+    if (!map) return;
+    const [lat, lon] = opts.center || mrmsCenterFor(map);
+    const want = `${product}|${lat}|${lon}`;
+    if (mrmsInFlight[paneId] === want) return;
+    mrmsInFlight[paneId] = want;
+    if (!opts.quiet) addLiveLog(`MRMS: Loading ${product}...`, '#33c27a');
+    try {
+        const res = await fetch(`/api/radar-l3?product=${product}&lat=${lat}&lon=${lon}`);
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || 'render failed');
+        const cur = paneMrmsSev[paneId];
+        if (opts.quiet && (!cur || cur.product !== product)) return;          // switched meanwhile
+        if (opts.quiet && cur.meta && cur.meta.time === data.meta.time && cur.center[0] === lat && cur.center[1] === lon) return;
+        if (map.getSource('mrms-sev')) {
+            map.getSource('mrms-sev').updateImage({ url: data.image, coordinates: data.coordinates });
+        } else {
+            map.addSource('mrms-sev', { type: 'image', url: data.image, coordinates: data.coordinates });
+            map.addLayer({ id: 'mrms-sev-layer', type: 'raster', source: 'mrms-sev',
+                paint: { 'raster-opacity': 0.9, 'raster-fade-duration': 0, 'raster-resampling': 'nearest' } }, firstBoundaryLayer(map));
+        }
+        map.setLayoutProperty('mrms-sev-layer', 'visibility', 'visible');
+        paneMrmsSev[paneId] = { product, center: [lat, lon], meta: data.meta };
+        if (paneId === activePaneId) refreshTimestampLabel();
+        updateRadarLegend(paneId);
+        if (!opts.quiet) addLiveLog(`MRMS: ${data.meta.name} @ ${data.meta.time} (peak in view ${data.meta.peak} ${data.meta.units})`, '#00ff88');
+    } catch (e) {
+        if (!opts.quiet) addLiveLog(`MRMS ERROR: ${e.message}`, '#ff3333');
+    } finally {
+        if (mrmsInFlight[paneId] === want) delete mrmsInFlight[paneId];
+    }
+}
+function clearMrmsSevere(paneId) {
+    const map = maps[paneId];
+    if (map && map.getLayer('mrms-sev-layer')) map.setLayoutProperty('mrms-sev-layer', 'visibility', 'none');
+    delete paneMrmsSev[paneId];
+    if (paneId === activePaneId) refreshTimestampLabel();
+    updateRadarLegend(paneId);
+}
+// Reload when the pane's centre leaves the middle of the rendered box.
+function mrmsFollowPan(paneId) {
+    const st = paneMrmsSev[paneId], map = maps[paneId];
+    if (!st || !map || !isLayerVisible(map, 'mrms-sev-layer')) return;
+    const [lat, lon] = mrmsCenterFor(map);
+    if (Math.abs(lat - st.center[0]) > 3 || Math.abs(lon - st.center[1]) > 4.5) loadMrmsSevere(paneId, st.product, { quiet: true });
+}
+
+// Level III products with a tilt in their name (N0B, NAG, N1H…); HHC, DVL,
+// EET, DAA and DTA are single-layer products and get no tilt control.
+const L3_TILTABLE = /^N[0A1B23][BGCXKSHU]$/;
+
 function clearL3Radar(paneId) {
     const map = maps[paneId];
     if (map && map.getLayer('radar-l3-layer')) map.setLayoutProperty('radar-l3-layer', 'visibility', 'none');
     delete paneL3[paneId];
     if (paneId === activePaneId) { refreshTimestampLabel(); updateL3TiltControl(); }
+    updateRadarLegend(paneId);
 }
 
 // ─── GIBS live satellite (newest available frame; tiles, browser-direct) ───
@@ -16299,6 +16379,27 @@ function updateFireWxLegend(paneId) {
     legend.style.display = 'block';
 }
 
+// Color key for a server-rendered overlay (L3 or MRMS): the API sends
+// [[label, '#rrggbb'], ...] with each image, so the key always matches it.
+function overlayLegendHtml(title, legend) {
+    if (!legend || !legend.length) return '';
+    const categorical = legend.some(([l]) => isNaN(parseFloat(l)));
+    const items = legend.map(([label, color]) => ({ color, label: esc(label) }));
+    return categorical ? buildCategoryLegend(esc(title), items) : buildBarLegend(esc(title), items);
+}
+function overlayLegends(pid, m) {
+    let html = '';
+    const ms = paneMrmsSev[pid];
+    if (ms && isLayerVisible(m, 'mrms-sev-layer') && ms.meta) {
+        html += overlayLegendHtml(`MRMS ${ms.meta.name} (${ms.meta.units})`, ms.meta.legend);
+    }
+    const l3 = paneL3[pid];
+    if (l3 && isLayerVisible(m, 'radar-l3-layer') && l3.meta) {
+        html += overlayLegendHtml(`${l3.meta.name}${l3.meta.units ? ` (${l3.meta.units})` : ''}`, l3.meta.legend);
+    }
+    return html;
+}
+
 function updateRadarLegend(paneId) {
     const legend = document.getElementById(`radar-legend-${paneId || activePaneId}`);
     if (!legend) return;
@@ -16309,6 +16410,14 @@ function updateRadarLegend(paneId) {
     // Determine which radar layers are visible
     const m = maps[pid];
     if (!m) { legend.classList.remove('visible'); return; }
+    const extra = overlayLegends(pid, m);
+    if (extra) {
+        // The overlay sits on top, so its key is the one to read; the base
+        // radar keeps its own key in the legend list above.
+        legend.innerHTML = extra;
+        legend.classList.add('visible');
+        return;
+    }
 
     const siteRadarLayers = ['site-bref-layer', 'site-bvel-layer', 'site-bdhc-layer', 'site-bdsa-layer', 'site-boha-layer'];
     const mosaicLayer = 'radar-layer';
@@ -16489,7 +16598,7 @@ function clearPane(map, paneId) {
     const allToggleLayers = [
         'satellite-layer', 'gibs-sat-layer', 'lightning-layer', 'radar-layer',
         'site-bref-layer', 'site-bvel-layer', 'site-bdhc-layer', 'site-bdsa-layer', 'site-boha-layer',
-        'radar-l3-layer',
+        'radar-l3-layer', 'mrms-sev-layer',
         'spc-outlook-fill', 'spc-outlook-line',
         'spc-day1-fill', 'spc-day1-line', 'spc-day2-fill', 'spc-day2-line', 'spc-day3-fill', 'spc-day3-line',
         'spc-prob-1-torn-fill', 'spc-prob-1-torn-line', 'spc-prob-1-wind-fill', 'spc-prob-1-wind-line', 'spc-prob-1-hail-fill', 'spc-prob-1-hail-line',
@@ -16565,6 +16674,7 @@ function clearPane(map, paneId) {
     delete paneCpcTemp[paneId];
     delete paneCpcPrecip[paneId];
     delete paneL3[paneId];
+    delete paneMrmsSev[paneId];
     delete paneGibs[paneId];
     delete paneGibsBird[paneId];
     delete paneWsp[paneId];
@@ -16735,6 +16845,7 @@ function closeTab(tabId) {
         delete paneGibs[pid];
         delete paneGibsBird[pid];
         delete paneL3[pid];
+        delete paneMrmsSev[pid];
         delete pendingRestore[pid];
         paneSyncDisabled.delete(pid);
     });
@@ -17974,6 +18085,10 @@ function initSyncButton() {
 // date when you ship something users would notice — a "NEW" dot shows until the
 // user opens the panel (tracked in localStorage by the newest release date).
 const CHANGELOG = [
+    { date: 'Dec 6, 2026 (update 2)', items: [
+        '<b>MRMS rotation tracks and hail size.</b> A new <b>MRMS SEVERE</b> group under RADAR overlays the national MRMS grids, updated every 2 minutes and about 1.5 minutes behind real time: <b>rotation tracks</b> at 0-2 km (30 min, 60 min, 4 h) and 3-6 km (60 min), and <b>MESH</b> maximum expected hail size (60 min, 4 h, 24 h). They draw over the radar, follow the map when you pan, and each has its color key. Rotation tracks are in units of 10<sup>-3</sup> s<sup>-1</sup>; roughly 10 and up is notable, 20 and up strong.',
+        '<b>More Level III products:</b> Hydrometeor Classification (with tilts, including hail classes), Hybrid Hydrometeor Classification, Digital VIL, Enhanced Echo Tops, and One-Hour and Storm-Total Precipitation. Every Level III overlay now shows a color key, and stepping velocity up to the 1.8° tilt falls back to 2.4° when the scan strategy skips 1.8°.'
+    ]},
     { date: 'Dec 6, 2026', items: [
         '<b>Radar loops stay live.</b> A playing loop used to freeze at the moment you pressed Play, because every refresh paused while looping. During a fast-moving event that meant a 15-minute-old loop. Now the loop checks for a newer scan every 30 s and rebuilds itself to end on it; older frames come back from the cache. Site loops are also built from the scans the radar actually took, including SAILS low-level rescans (about every 2 to 3 minutes during severe weather), instead of guessed clock times.',
         '<b>Faster site radar.</b> NCEP posts each scan about 1.3 minutes after the radar takes it, the same as Level III. The app now checks every 20 s instead of every 60 s, and repoints when the product on screen advances (velocity no longer waits for reflectivity). Level III overlays are checked every 30 s instead of every 2 minutes, and a check that finds the same scan leaves the image alone.',
@@ -18478,12 +18593,20 @@ const USER_GUIDE = [
         <h3>Reflectivity (National vs SITE)</h3>
         <p><b>Reflectivity</b> shows the national mosaic until you pick a site in the SITE selector — then it switches to that site’s super-resolution base reflectivity. <b>Velocity, Hydrometeor Class, Storm Total Precip,</b> and <b>One-Hour Precip</b> are site products (SITE badge) and follow the selected site.</p>
         <h3>Dual-pol / NODD Level III (multi-tilt)</h3>
-        <p>The <b>NODD (Level III)</b> products — <b>Storm Relative Motion, Correlation Coefficient, Differential Reflectivity (ZDR), Specific Differential Phase (KDP)</b> — are decoded straight from the NEXRAD Level III archive for the selected site.</p>
+        <p>The <b>NODD (Level III)</b> products — <b>Reflectivity, Velocity, Storm Relative Motion, Correlation Coefficient, Differential Reflectivity (ZDR), Specific Differential Phase (KDP), Hydrometeor Classification, Hybrid Hydrometeor Classification, Digital VIL, Enhanced Echo Tops</b> and the digital <b>One-Hour</b> and <b>Storm-Total Precipitation</b> — are decoded straight from the NEXRAD Level III archive for the selected site, and each shows its own color key.</p>
         <ul>
             <li>A <b>tilt stepper</b> appears on the panel: step up/down through elevation angles. CC/ZDR/KDP cover the lowest four cuts (0.5&deg; / 0.9&deg; / 1.3&deg; / 1.8&deg;); SRM steps 0.5&deg; &rarr; 0.9&deg; &rarr; 1.3&deg; &rarr; 2.4&deg;.</li>
+            <li>Reflectivity, velocity and hydrometeor class step through the same tilts; velocity falls back from 1.8&deg; to 2.4&deg; when the scan strategy skips 1.8&deg;. The hybrid class, VIL, echo tops and precipitation are single-layer products, so no stepper appears.</li>
+            <li><b>Hydrometeor Classification</b> marks hail with rain in red, and large and giant hail (when the radar classifies them) in dark red and magenta. <b>Enhanced Echo Tops</b> are in thousands of feet.</li>
             <li>If a tilt isn’t in the radar’s current scan strategy, the log says so plainly.</li>
             <li>The <b>VAD Wind Profile</b> shows the radar-derived wind profile above the site.</li>
             <li><b>Meso/TVS and Hail Index markers</b> plot the radar’s own detected circulations and hail signatures.</li>
+        </ul>
+        <h3>MRMS severe: rotation tracks and hail size</h3>
+        <p>The <b>MRMS severe</b> group overlays NOAA's national MRMS grids on top of the radar, refreshed every 2 minutes (about 1.5 minutes behind real time). The overlay covers about 16&deg; by 11&deg; around the map and follows it when you pan.</p>
+        <ul>
+            <li><b>Rotation tracks</b> are the strongest low-level (0-2 km) or mid-level (3-6 km) azimuthal shear at each point over the last 30 minutes, hour or 4 hours, so a tornado's path shows as a streak. Values are in 10<sup>-3</sup> s<sup>-1</sup>; roughly 10 and up is notable and 20 and up strong. Ground clutter and wind farms can leave short false streaks.</li>
+            <li><b>MESH</b> (Maximum Estimated Size of Hail) is the largest hail the radar data suggest at each point over the last hour, 4 hours or day, in inches. It is an estimate from reflectivity aloft, not a measurement, and tends to run larger than reports in big storms.</li>
         </ul>
         <h3>MRMS (national)</h3>
         <p><b>Echo Tops</b> and <b>QPE</b> (1 / 24 / 48 / 72-hr radar+gauge precip estimates) are national MRMS mosaics. QPE period is <b>per panel</b>. Hovering the map with a site radar or MRMS product up shows a decoded <b>value readout</b> (dBZ, kt, inches) in the bottom toolbar.</p>` },
@@ -19073,7 +19196,7 @@ function initAlertViz() {
 // pane's toggles; they still load through the legacy re-click path.)
 
 const PROC_KEY = 'fxnet_procedures';
-const PROC_ATTRS = ['day', 'hazard', 'channel', 'gibs', 'qpf', 'qpe', 'period', 'l3', 'wsp', 'toa', 'surgecat', 'sst'];
+const PROC_ATTRS = ['day', 'hazard', 'channel', 'gibs', 'qpf', 'qpe', 'period', 'l3', 'mrms', 'wsp', 'toa', 'surgecat', 'sst'];
 
 function loadProcStore() {
     try { return JSON.parse(localStorage.getItem(PROC_KEY) || '{}'); } catch (_) { return {}; }
@@ -19351,7 +19474,7 @@ function updateL3TiltControl() {
     if (!ctrl || !label) return;
     const st = paneL3[activePaneId];
     const map = maps[activePaneId];
-    if (st && map && isLayerVisible(map, 'radar-l3-layer')) {
+    if (st && map && isLayerVisible(map, 'radar-l3-layer') && L3_TILTABLE.test(st.product)) {
         ctrl.style.display = 'flex';
         const tilt = l3TiltIndex(st.product);
         const el = st.meta && st.meta.elevation;
@@ -19363,7 +19486,7 @@ function updateL3TiltControl() {
 async function stepL3Tilt(delta) {
     const pid = activePaneId;
     const st = paneL3[pid];
-    if (!st) return;
+    if (!st || !L3_TILTABLE.test(st.product)) return;
     const cur = l3TiltIndex(st.product);
     const next = Math.max(0, Math.min(3, cur + delta));
     if (next === cur) return;
@@ -20800,6 +20923,9 @@ function init() {
         });
     }, 30 * 1000);
     setInterval(() => {
+        if (!isPlaying) Object.keys(paneMrmsSev).forEach(pid => {
+            if (maps[pid] && isLayerVisible(maps[pid], 'mrms-sev-layer')) loadMrmsSevere(pid, paneMrmsSev[pid].product, { quiet: true, center: paneMrmsSev[pid].center });
+        });
         // Storm tracks (STI) and meso/TVS markers follow the volume-scan cadence.
         Object.keys(paneStormAttr).forEach(pid => {
             if (maps[pid] && isLayerVisible(maps[pid], 'storm-attr-cell')) {
