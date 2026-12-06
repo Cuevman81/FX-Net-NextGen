@@ -59,12 +59,11 @@ console.warn = function(...args) {
 
 console.error = function(...args) {
     const msg = args.join(' ');
-    // Filter out redundant MapLibre tile/image errors
-    if (msg.includes('NetworkError') || msg.includes('TypeError: NetworkError')) return;
-    if (msg.includes('Could not load image')) return;
+    originalError.apply(console, args);   // the browser console always gets it
+    // Keep repetitive MapLibre tile/image noise out of the on-screen log only;
+    // a failed fetch still reaches the console, where it was hidden before.
+    if (msg.includes('NetworkError') || msg.includes('Could not load image')) return;
     if (msg.includes('is not, or is no longer, usable')) return;
-    
-    originalError.apply(console, args);
     appendToLiveLog(msg, 'error');
 };
 

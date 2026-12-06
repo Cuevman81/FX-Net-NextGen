@@ -11,4 +11,12 @@ import { injectSpeedInsights } from './vendor/speed-insights.mjs';
 // Vercel Web Analytics queue shim — collects events until /_vercel/insights loads.
 window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
 
-injectSpeedInsights();
+// Vercel's analytics endpoints exist only on the deployed site; locally they
+// 404 and fill the console and the diagnostic log.
+if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) {
+    const s = document.createElement('script');
+    s.defer = true;
+    s.src = '/_vercel/insights/script.js';
+    document.head.appendChild(s);
+    injectSpeedInsights();
+}

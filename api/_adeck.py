@@ -40,7 +40,9 @@ def list_storms():
             r'href="a((al|ep|cp)(\d{2})(\d{4}))\.dat\.gz"[^>]*>[^<]*</a>\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2})',
             html):
         sid, basin, num, yr, mtime = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5)
-        if int(yr) != year:
+        # Early January still has last season's late storms (and a December
+        # system can run into the new year), so accept both years.
+        if int(yr) not in (year, year - 1):
             continue
         try:
             mod = datetime.datetime.strptime(mtime.strip(), '%Y-%m-%d %H:%M')
@@ -191,19 +193,29 @@ def fetch_gis():
     index = _fetch('https://www.nhc.noaa.gov/gis/kml/nhc_active.kml').decode('utf-8', errors='replace')
     urls = [u for u in re.findall(r'<href>\s*([^<]+?)\s*</href>', index)
             if re.search(r'storm_graphics/api/[^/]+adv_(CONE|TRACK|WW)\.kmz$', u, re.I)]
-    products = []
-    for url in urls[:24]:      # a hard cap: 3 products x 8 storms is already extreme
+    # Only NHC's own graphics, and fetched in parallel: up to 24 sequential
+    # 20 s reads could run far past the function's time limit.
+    urls = [u for u in urls if u.startswith('https://www.nhc.noaa.gov/')][:24]
+
+    def one(url):
         kind = re.search(r'adv_(CONE|TRACK|WW)\.kmz$', url, re.I).group(1).upper()
         req = urllib.request.Request(url, headers={'User-Agent': 'FXNet-VercelProxy/1.0'})
-        with urllib.request.urlopen(req, timeout=20) as response:
-            blob = response.read()
-            modified = response.headers.get('Last-Modified', '')
-        with zipfile.ZipFile(io.BytesIO(blob)) as z:
-            name = next((n for n in z.namelist() if n.lower().endswith('.kml')), None)
-            if not name:
-                continue
-            kml = z.read(name).decode('utf-8', errors='replace')
-        products.append({'kind': kind, 'url': url, 'modified': modified, 'kml': kml})
+        try:
+            with urllib.request.urlopen(req, timeout=12) as response:
+                blob = response.read()
+                modified = response.headers.get('Last-Modified', '')
+            with zipfile.ZipFile(io.BytesIO(blob)) as z:
+                name = next((n for n in z.namelist() if n.lower().endswith('.kml')), None)
+                if not name:
+                    return None
+                kml = z.read(name).decode('utf-8', errors='replace')
+        except Exception:
+            return None
+        return {'kind': kind, 'url': url, 'modified': modified, 'kml': kml}
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(8) as ex:
+        products = [p for p in ex.map(one, urls) if p]
     if not products:
         raise ValueError('no active storm graphics')
     return {'products': products}

@@ -19,7 +19,10 @@ _STATION_RE = re.compile(r'^[A-Z0-9]{3,5}$')
 _WMO_RE = re.compile(r'^\d{4,6}$')
 
 
-def _fetch(url, timeout=22):
+_TS_RE = re.compile(r'^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d)?Z$')
+
+
+def _fetch(url, timeout=12):
     req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 (FXNet-Proxy)'})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read().decode('utf-8', 'replace')
@@ -40,6 +43,15 @@ def parse_wyoming(text):
     if not m:
         return None
     prof = []
+    # The speed column is named in the header: SPED is m/s, SKNT is knots.
+    # Assuming m/s would inflate a knots column by 1.94x.
+    to_kt = 1.94384
+    for ln in m.group(1).splitlines()[:6]:
+        if 'SKNT' in ln:
+            to_kt = 1.0
+            break
+        if 'SPED' in ln:
+            break
     for ln in m.group(1).splitlines():
         if not _ROW.match(ln):
             continue
@@ -50,7 +62,7 @@ def parse_wyoming(text):
             continue
         prof.append({
             'pres': pres, 'hght': hght, 'tmpc': tmpc, 'dwpc': dwpc,
-            'drct': drct, 'sknt': (sped * 1.94384 if sped is not None else None),
+            'drct': drct, 'sknt': (sped * to_kt if sped is not None else None),
         })
     return prof if len(prof) > 10 else None
 
@@ -69,7 +81,7 @@ def get_raob(wmo, station, ts):
             pass  # fall through to IEM
     if not _STATION_RE.match(station):
         return {'success': False, 'error': 'invalid station', 'profile': []}
-    raw = _fetch(IEM_URL.format(ts=quote(ts), station=quote(station)))
+    raw = _fetch(IEM_URL.format(ts=quote(ts), station=quote(station)), timeout=15)   # 12 + 15 s stays under maxDuration 45
     j = json.loads(raw)
     profs = j.get('profiles') or []
     if profs and profs[0].get('profile'):
@@ -98,13 +110,16 @@ class handler(BaseHTTPRequestHandler):
             ts = q.get('ts', [''])[0]
             if not station or not ts:
                 raise ValueError('station and ts are required')
+            if not _TS_RE.match(ts):
+                raise ValueError('ts must look like 2026-12-06T12:00:00Z')
             result = get_raob(wmo, station, ts)
             body = json.dumps(result).encode()
             self.send_response(200 if result.get('success') else 404)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Access-Control-Allow-Origin', '*')
-            # Soundings publish only at 00Z/12Z — cache hard.
-            self.send_header('Cache-Control', 'public, max-age=600, s-maxage=1800')
+            # Soundings publish only at 00Z/12Z, so a found one caches hard. A miss
+            # must not: it was edge-cached 30 min, hiding a sounding that arrived.
+            self.send_header('Cache-Control', 'public, max-age=600, s-maxage=1800' if result.get('success') else 'no-store')
             self.end_headers()
             self.wfile.write(body)
         except ValueError as e:

@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 from concurrent.futures import ThreadPoolExecutor
 import urllib.request
+import urllib.error
 import datetime
 import json
 import re
@@ -47,14 +48,21 @@ _PROBE_WORKERS = 16
 
 
 def _tile_bytes(layer, tms, iso):
-    """Content-Length of the z2/1/1 probe tile for one frame, or None on error."""
-    url = f'{GIBS_TILES}/{layer}/default/{iso}/{tms}/2/1/1.png'
+    """Content-Length of a z2 probe tile for one frame: 0 when GIBS says the
+    frame does not exist (400/404), None on any other error (kept, fail-open).
+    The tile sits under the bird's own disk: z2/1/1 spans 90W-0 (GOES-East at
+    75W), z2/1/0 spans 180-90W (GOES-West at 137W). Probing West on 1/1 saw
+    only its eastern limb, which goes dark first near the terminator."""
+    x = 0 if layer.startswith('GOES-West') else 1
+    url = f'{GIBS_TILES}/{layer}/default/{iso}/{tms}/2/1/{x}.png'
     req = urllib.request.Request(url, method='HEAD',
                                  headers={'User-Agent': 'FXNet-Proxy/1.0'})
     try:
         with urllib.request.urlopen(req, timeout=6) as r:
             cl = r.headers.get('Content-Length')
             return int(cl) if cl is not None else None
+    except urllib.error.HTTPError as e:
+        return 0 if e.code in (400, 404) else None
     except Exception:
         return None
 
@@ -77,9 +85,19 @@ def _keep_published(times, layer, tms):
     return kept if kept else times
 
 
+def _minutes(dur):
+    """ISO 8601 PT#H#M#S -> minutes (the old digit-strip read PT1H as 1)."""
+    m = re.fullmatch(r'PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?', dur or '')
+    if not m or not any(m.groups()):
+        return 10
+    h, mi, s = (int(g or 0) for g in m.groups())
+    return max(1, h * 60 + mi + round(s / 60))
+
+
 def recent_times(layer, tms, n):
-    if not _LAYER_RE.match(layer) or not _LAYER_RE.match(tms):
-        raise ValueError('bad layer/tms')
+    # Checked here as well as in the handler, so server.py cannot bypass it.
+    if layer not in _KNOWN_LAYERS or not _TMS_RE.match(tms):
+        raise ValueError('unknown layer or tile matrix set')
     url = f'{GIBS}/{layer}/default/{tms}/all/all.xml'
     req = urllib.request.Request(url, headers={'User-Agent': 'FXNet-Proxy/1.0'})
     with urllib.request.urlopen(req, timeout=20) as r:
@@ -99,14 +117,16 @@ def recent_times(layer, tms, n):
             end = datetime.datetime.fromisoformat(parts[1].replace('Z', '+00:00'))
         except ValueError:
             continue
-        step = int(re.sub(r'\D', '', parts[2]) or '10')
-        step = step if step > 0 else 10
-        t = start
-        guard = 0
-        while t <= end and guard < 5000:
+        step = _minutes(parts[2])
+        # Expand only the end of each segment. Expanding from the start with a
+        # 5000-step guard stopped 34.7 days in at 10 min, so one long unbroken
+        # segment would have frozen every time list weeks in the past.
+        total = int((end - start).total_seconds() // 60 // step)
+        first = max(0, total - 300)
+        t = start + datetime.timedelta(minutes=step * first)
+        while t <= end:
             times.append(t.strftime('%Y-%m-%dT%H:%M:%SZ'))
             t += datetime.timedelta(minutes=step)
-            guard += 1
     times = _keep_published(times, layer, tms)
     return times[-n:]
 

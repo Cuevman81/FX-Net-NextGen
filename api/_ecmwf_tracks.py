@@ -321,6 +321,14 @@ def _get(url, head=False):
     if not head or body is None:
         with _lock:
             _cache[url] = (time.time(), body)
+            # Entries are whole BUFR files and run URLs change every 6 h: drop
+            # expired ones and keep at most 12 so a warm instance cannot grow
+            # without bound.
+            now = time.time()
+            for k in [k for k, (t, b) in _cache.items() if now - t > (_TTL_HIT if b else _TTL_MISS)]:
+                del _cache[k]
+            while len(_cache) > 12:
+                del _cache[min(_cache, key=lambda k: _cache[k][0])]
     return body
 
 
@@ -370,12 +378,16 @@ class handler(BaseHTTPRequestHandler):
     def do_GET(self):
         try:
             qs = parse_qs(urlparse(self.path).query)
-            body = fetch(qs.get('model', [''])[0], qs.get('id', [''])[0]).encode()
+            text = fetch(qs.get('model', [''])[0], qs.get('id', [''])[0])
+            body = text.encode()
             self.send_response(200)
             self.send_header('Content-Type', 'text/plain; charset=utf-8')
             self.send_header('Access-Control-Allow-Origin', '*')
             # A run lands every 6 h; the edge can share one decode for 15 min.
-            self.send_header('Cache-Control', 'public, max-age=300, s-maxage=900, stale-while-revalidate=1800')
+            # "none" (the run has not posted this storm yet) is kept 2 min only.
+            none = text.rstrip().endswith(' none')
+            self.send_header('Cache-Control', 'public, max-age=60, s-maxage=120' if none
+                             else 'public, max-age=300, s-maxage=900, stale-while-revalidate=1800')
             self.end_headers()
             self.wfile.write(body)
         except ValueError as e:
@@ -390,4 +402,6 @@ class handler(BaseHTTPRequestHandler):
             self.send_header('Access-Control-Allow-Origin', '*')
             self.send_header('Cache-Control', 'no-store')
             self.end_headers()
-            self.wfile.write(f'ERROR: ECMWF open data unavailable ({e})'.encode())
+            import traceback
+            traceback.print_exc()                  # details to the log, not the client
+            self.wfile.write(b'ERROR: ECMWF open data unavailable')

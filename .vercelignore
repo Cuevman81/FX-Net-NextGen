@@ -4,3 +4,13 @@ tests/
 server.py
 README.md
 __pycache__/
+# Local-only files; Git deploys skip them via .gitignore, but `vercel deploy`
+# from the CLI reads only this file.
+.claude/
+fxnet_diagnostic_log*.txt
+.Rhistory
+.RData
+.DS_Store
+*.pyc
+.env*
+docs/

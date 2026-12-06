@@ -52,6 +52,10 @@ function guardedRefresh(key, fn) {
     if (typeof document === 'undefined' || !('hidden' in document)) return;
     const nativeSetInterval = window.setInterval.bind(window);
     const nativeClearInterval = window.clearInterval.bind(window);
+    // Life-safety pollers (the warning watchdog) must keep running in a hidden
+    // tab, or a tornado warning issued while you are in another tab only shows
+    // up when you come back. They use the unpatched timer.
+    window.setIntervalAlways = nativeSetInterval;
     const missed = new Map();   // interval id -> the callback it skipped
     window.setInterval = function (fn, ms, ...args) {
         if (typeof fn !== 'function') return nativeSetInterval(fn, ms, ...args);
@@ -164,7 +168,6 @@ let paneGoesChannels = { '1': null, '2': null, '3': null, '4': null, '5': null, 
 // GOES bird + sector per pane (key into GOES_SECTORS). Drives both the IEM
 // per-channel tiles and which bird the GIBS products load. Absent = east-conus.
 let paneGoesSector = {};
-let activeRadarNational = false;
 let activeSiteRadar = { bref: false, bvel: false, bdhc: false };
 let cursorMarkers = {}; // Synchronized tactical cursor shadows
 let isDataSamplerActive = false; // Real-time RGB radar pixel sampling
@@ -393,8 +396,10 @@ const HEALTH_THRESHOLDS = {
     sat:      { label: 'GOES Satellite',  thresholdMs: 10 * 60 * 1000 },
     lightning:{ label: 'NLDN Lightning',  thresholdMs: 30 * 60 * 1000 },
     metar:    { label: 'METAR Obs',       thresholdMs: 30 * 60 * 1000 },
-    warnings: { label: 'NWS Warnings',    thresholdMs: 15 * 60 * 1000 },
-    watches:  { label: 'NWS Watches',     thresholdMs: 15 * 60 * 1000 },
+    // Both poll every 15 s, so a few minutes without a good read is already a
+    // real outage (15 min let a dead warning feed show LIVE for a quarter hour).
+    warnings: { label: 'NWS Warnings',    thresholdMs: 3 * 60 * 1000 },
+    watches:  { label: 'NWS Watches',     thresholdMs: 5 * 60 * 1000 },
     hms:      { label: 'HMS Smoke',       thresholdMs: 4 * 60 * 60 * 1000 },
     aqi:      { label: 'AirNow AQI',      thresholdMs: 2 * 60 * 60 * 1000 },
     firms:    { label: 'FIRMS Fires',     thresholdMs: 4 * 60 * 60 * 1000 },
@@ -651,7 +656,7 @@ const RADAR_LOCATIONS = {
     'DYX': [-99.25, 32.53], 'EOX': [-85.45, 31.46], 'EPZ': [-106.69, 31.87], 'EVX': [-85.92, 30.56],
     'EWX': [-97.78, 29.70], 'FDR': [-98.97, 34.36], 'FFC': [-84.56, 33.36], 'FWS': [-97.30, 32.57],
     'GRK': [-97.38, 30.72], 'GWX': [-88.32, 33.89], 'HGX': [-94.47, 29.47], 'HTX': [-86.34, 34.93],
-    'INX': [-95.56, 36.17], 'JAX': [-81.70, 30.48], 'JGZ': [-83.56, 32.67], 'LBB': [-101.81, 33.65],
+    'INX': [-95.56, 36.17], 'JAX': [-81.70, 30.48], 'JGX': [-83.35, 32.68], 'LBB': [-101.81, 33.65],
     'LCH': [-93.21, 30.12], 'HDC': [-90.41, 30.52], 'LZK': [-92.26, 34.83], 'MAF': [-102.18, 31.94],
     'MLB': [-80.65, 28.11], 'MOB': [-88.24, 30.67], 'MRX': [-83.40, 36.16], 'MXX': [-85.79, 32.53],
     'NQA': [-89.97, 35.34], 'OHX': [-86.56, 36.24], 'POE': [-92.97, 31.04], 'SHV': [-93.84, 32.45],
@@ -672,7 +677,7 @@ const RADAR_LOCATIONS = {
     // Eastern Region
     'AKQ': [-77.00, 36.98], 'ALY': [-74.06, 42.58], 'BGM': [-75.98, 42.20], 'BOX': [-71.28, 41.95],
     'BUF': [-78.73, 42.94], 'CAE': [-81.11, 33.94], 'CBW': [-67.80, 46.89], 'CCX': [-78.00, 40.92],
-    'CLE': [-81.86, 41.41], 'CLX': [-80.02, 32.89], 'CXX': [-73.16, 44.51], 'DIX': [-74.41, 40.04],
+    'CLE': [-81.86, 41.41], 'CLX': [-80.02, 32.89], 'CXX': [-73.16, 44.51], 'DIX': [-74.41, 40.04], 'DOX': [-75.44, 38.83],
     'FCX': [-80.21, 37.10], 'GSP': [-82.21, 34.88], 'GYX': [-70.30, 43.89], 'ILN': [-83.82, 39.42],
     'LTX': [-78.42, 33.98], 'LWX': [-77.48, 38.97], 'MHX': [-76.87, 34.77], 'OKX': [-72.86, 40.86],
     'PBZ': [-80.21, 40.53], 'RAH': [-78.48, 35.66], 'RLX': [-81.72, 38.31], 'TYX': [-75.72, 43.75],
@@ -684,7 +689,7 @@ const RADAR_LOCATIONS = {
     'IWA': [-111.67, 33.28], 'LGX': [-124.10, 47.11], 'LRX': [-116.80, 40.73], 'MAX': [-122.71, 42.08],
     'MSX': [-113.98, 47.04], 'MTX': [-112.44, 41.26], 'MUX': [-121.89, 37.15], 'NKX': [-117.04, 32.91],
     'OTX': [-117.62, 47.68], 'PDT': [-118.85, 45.69], 'RGX': [-119.46, 39.83], 'RTX': [-122.96, 45.71],
-    'SFX': [-112.44, 43.14], 'SOX': [-117.63, 33.81], 'TFX': [-111.38, 47.45], 'VTX': [-119.17, 34.41],
+    'SFX': [-112.44, 43.14], 'SOX': [-117.63, 33.81], 'TFX': [-111.38, 47.45], 'VBX': [-120.40, 34.84], 'VTX': [-119.17, 34.41],
     'YUX': [-114.65, 32.49],
     // Alaska / Hawaii / PR / Guam & Legacy Aliases
     'ABC': [-161.87, 60.78], 'ACG': [-135.34, 57.04], 'AEC': [-165.44, 64.51], 'AHG': [-151.27, 60.51],
@@ -898,7 +903,9 @@ function gibsTileUrl(prodKey, isoTime, bird) {
 // Cache of recent real frame times, keyed product+bird — the two birds publish
 // on independent schedules, so sharing one cache would loop West on East's times.
 const gibsTimesCache = {};
+const gibsTimesAt = {};       // key -> when the list was fetched
 function gibsTimesKey(prodKey, bird) { return `${prodKey}|${bird || 'east'}`; }
+function gibsTimesFresh(prodKey, bird) { return Date.now() - (gibsTimesAt[gibsTimesKey(prodKey, bird)] || 0) < 5 * 60 * 1000; }
 function gibsTimesFor(prodKey, bird) { return gibsTimesCache[gibsTimesKey(prodKey, bird)] || []; }
 async function fetchGibsTimes(prodKey, bird) {
     const p = GIBS_PRODUCTS[prodKey];
@@ -906,7 +913,7 @@ async function fetchGibsTimes(prodKey, bird) {
     try {
         const res = await fetch(`/api/gibs-times?layer=${gibsLayerId(prodKey, bird)}&tms=${p.tms}&n=40`);
         const data = await res.json();
-        if (data.times && data.times.length) gibsTimesCache[key] = data.times;
+        if (data.times && data.times.length) { gibsTimesCache[key] = data.times; gibsTimesAt[key] = Date.now(); }
         return gibsTimesCache[key] || [];
     } catch (e) {
         return gibsTimesCache[key] || [];
@@ -945,13 +952,15 @@ function ridgeRadarUrl(date) {
     return `https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/ridge::USCOMP-N0Q-${ts}/{z}/{x}/{y}.png`;
 }
 
-function siteRadarUrlBase(site, product) {
+function siteRadarUrlBase(site, product, pinned = false) {
     const s = site.toLowerCase();
     const prefix = ['abc','acg','aec','ahg','aih','akc','apd','gua','hki','hkm','hmo','hwa'].includes(s) ? 'p' : 'k';
     const ws = (s === 'jua' || s === 'sju') ? 'tjua' : `${prefix}${s}`;
-    // 5-minute cache window keeps zoom transitions pulling from one cache bucket.
-    const tsWindow = Math.floor(Date.now() / 300000);
-    return `https://opengeo.ncep.noaa.gov/geoserver/${ws}/ows?service=wms&version=1.3.0&request=GetMap&layers=${ws}_${product}&crs=EPSG:3857&bbox={bbox-epsg-3857}&width=512&height=512&format=image/png&transparent=true&tiled=false&ts=${tsWindow}`;
+    // Unpinned "latest" tiles get a 5-minute cache window so zoom transitions
+    // pull from one bucket. A tile pinned to a scan time never changes, so it
+    // carries no window: the same scan stays cached instead of refetching every 5 min.
+    const ts = pinned ? '' : `&ts=${Math.floor(Date.now() / 300000)}`;
+    return `https://opengeo.ncep.noaa.gov/geoserver/${ws}/ows?service=wms&version=1.3.0&request=GetMap&layers=${ws}_${product}&crs=EPSG:3857&bbox={bbox-epsg-3857}&width=512&height=512&format=image/png&transparent=true&tiled=false${ts}`;
 }
 
 // Live tiles PINNED to the latest known volume scan (so every zoom level renders
@@ -961,7 +970,7 @@ function siteRadarUrlBase(site, product) {
 function siteRadarUrl(site, product) {
     const t = siteRadarTimes[(site || '').toUpperCase()];
     const scan = t && t[product];
-    return siteRadarUrlBase(site, product) + (scan ? `&time=${scan}` : '');
+    return siteRadarUrlBase(site, product, !!scan) + (scan ? `&time=${scan}` : '');
 }
 
 // Loop frames from the scans the radar really took (newest last): the newest
@@ -982,7 +991,7 @@ function pickScanFrames(list, nowMs, durationMin, stepMin, maxFrames) {
 }
 
 function siteRadarAnimUrl(site, product, isoTimeStr) {
-    return siteRadarUrlBase(site, product) + `&time=${isoTimeStr}`;
+    return siteRadarUrlBase(site, product, true) + `&time=${isoTimeStr}`;
 }
 
 // Repoint every visible pane on `site` to its product's pinned-scan tiles.
@@ -1036,8 +1045,11 @@ async function fetchSiteRadarTimes(site, force = false) {
         // Pin the (possibly new) scan onto the live tiles so every zoom level
         // shows one consistent scan. Repoint when any product advanced: velocity
         // and the precip products do not always step with reflectivity.
+        // `force` only skips the throttle. Re-setting identical tile URLs makes
+        // MapLibre drop and reload every tile, so repoint on first read or a
+        // new scan, never on a check that found nothing new.
         const moved = Object.keys(times).some(k => !k.startsWith('_') && times[k] !== prev[k]);
-        if (force || moved) repointSiteRadar(site);
+        if (!prev._ts || moved) repointSiteRadar(site);
         if (!isPlaying) refreshTimestampLabel();
     } catch (e) { /* keep stale/none — label just omits the time */ }
 }
@@ -1177,7 +1189,9 @@ function checkHealthStatus() {
 }
 
 const HEALTH_STATUS_COLOR = { LIVE: '#00ff88', STALE: '#ffb300', FAIL: '#ff3333', WAIT: '#666' };
-const HEALTH_STATUS_RANK = { FAIL: 3, STALE: 2, WAIT: 1, LIVE: 0 };
+// WAIT (a feed not switched on yet) ranks below LIVE, or one unused feed in a
+// group would grey the whole group's dot while everything in use is live.
+const HEALTH_STATUS_RANK = { FAIL: 3, STALE: 2, LIVE: 1, WAIT: 0 };
 let healthGroupsCollapsed = (() => {
     try { return JSON.parse(localStorage.getItem('fxnet_health_collapsed') || '{}'); } catch (e) { return {}; }
 })();
@@ -1210,11 +1224,12 @@ function renderHealthUI() {
     container.innerHTML = groups.map(g => {
         const ids = g.ids.filter(id => healthTrackers[id]);
         if (!ids.length) return '';
-        // Group dot = worst status among its feeds (red > amber > grey > green).
+        // Group dot = worst status among the feeds in use (red > amber > green);
+        // grey only when none of the group's feeds is on.
         const worst = ids.reduce((w, id) => {
             const s = healthTrackers[id].status;
             return (HEALTH_STATUS_RANK[s] || 0) > (HEALTH_STATUS_RANK[w] || 0) ? s : w;
-        }, 'LIVE');
+        }, 'WAIT');
         const collapsed = !!healthGroupsCollapsed[g.name];
         const dot = `<span class="health-group-dot" style="background:${HEALTH_STATUS_COLOR[worst] || '#666'};"></span>`;
         return `<div class="health-group${collapsed ? ' collapsed' : ''}" data-group="${g.name}">` +
@@ -1467,6 +1482,12 @@ const GEO_BOUNDARY_LAYERS = [
 // imagery (GIBS, L3, loop frames) lands BELOW the boundary block.
 function firstBoundaryLayer(map) {
     return GEO_BOUNDARY_LAYERS.find(id => map.getLayer && map.getLayer(id));
+}
+// Where radar-type overlays added after setup go: just above the site radar and
+// under lightning, so warning polygons, outlooks and strikes stay on top of
+// them. (They used to go at the boundary lines, above every warning fill.)
+function radarOverlayAnchor(map) {
+    return map.getLayer && map.getLayer('lightning-layer') ? 'lightning-layer' : firstBoundaryLayer(map);
 }
 
 // Lift boundary lines to sit just below the first feature overlay (smoke) — i.e.
@@ -1856,6 +1877,9 @@ function setupMapLayers(map, paneId) {
         tileSize: 512
     });
     map.addLayer({ id: 'site-boha-layer', type: 'raster', source: 'site-boha', layout: { visibility: 'none' }, paint: { 'raster-opacity': 0.9, 'raster-resampling': 'linear', 'raster-fade-duration': 150 } });
+    // Lightning was under the radar (90% opaque), which hid strikes in exactly
+    // the cores that matter. Lift it above all radar imagery.
+    map.moveLayer('lightning-layer');
 
     // ─── Layer 4c: Interactive Tactical Radar Domes (Right-Click Selector) ───
     initRadarDomeIcon(map);
@@ -4651,7 +4675,7 @@ function initFrontalPipIcons(map) {
                 <div><span style="color:#888;">Strength rank:</span> ${esc(p.sr)} &nbsp; <span style="color:#888;">MSI:</span> ${esc(p.msi)}</div>
                 <div><span style="color:#888;">Max rot. velocity:</span> ${p.maxrv != null ? esc(p.maxrv) + ' kt' : '—'}</div>
                 <div><span style="color:#888;">Base:</span> ${p.base != null ? esc(p.base) + ' kft' : '—'} &nbsp; <span style="color:#888;">Depth:</span> ${p.depth != null ? esc(p.depth) + ' kft' : '—'}</div>
-                <div><span style="color:#888;">Motion:</span> ${esc(p.mdir)}° @ ${esc(p.mspd)} kt</div>
+                <div><span style="color:#888;">Motion:</span> toward ${Number.isFinite(+p.mdir) ? Math.round((+p.mdir + 180) % 360) : '?'}° @ ${esc(p.mspd)} kt <span style="color:#666;">(from ${esc(p.mdir)}°, as the radar reports it)</span></div>
             </div>
         </div>`;
         popup.setLngLat(e.lngLat).setHTML(html).addTo(map);
@@ -4827,6 +4851,9 @@ async function fetchMETARs() {
             });
         }
 
+        // Every state request failed (an IEM outage): keep what is on the map and
+        // let the health badge age instead of stamping an empty set LIVE.
+        if (!allFeatures.length) throw new Error('no stations returned (IEM unreachable?) - keeping the last observations');
         metarGeoJSON = { type: 'FeatureCollection', features: allFeatures };
         metarsLoaded = true;
 
@@ -6930,8 +6957,13 @@ function parseHdob(text) {
         let psfc = num(t[5], 10);
         if (psfc != null) { if (psfc < 500) psfc += 1000; if (psfc < 850 || psfc > 1060) psfc = null; }
         const wind = t[8].match(/^(\d{3})(\d{3})$/);
+        // The header date belongs to the first ob; a batch that runs past 00Z
+        // goes back to 00 hours, so step a day forward when time jumps back.
+        let ms = Date.UTC(y, mo, dy, +m[1], +m[2], +m[3]);
+        const prevMs = obs.length ? obs[obs.length - 1].ms : null;
+        if (prevMs != null && ms < prevMs - 12 * 3600000) ms += 86400000;
         obs.push({
-            ms: Date.UTC(y, mo, dy, +m[1], +m[2], +m[3]),
+            ms,
             timeStr: `${m[1]}:${m[2]}:${m[3]}`,
             lat: (+lat[1] + lat[2] / 60) * (lat[3] === 'S' ? -1 : 1),
             lon: (+lon[1] + lon[2] / 60) * (lon[3] === 'W' ? -1 : 1),
@@ -7160,9 +7192,12 @@ function updateNhcAdvInfo() {
 async function fetchNhcAdvList() {
     try {
         const res = await fetch('/api/adeck?nhc=1');
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         nhcAdvStorms = (await res.json()).storms || [];
     } catch (e) {
-        nhcAdvStorms = [];
+        // Keep the last good list: an empty one would also switch off the
+        // stale-mirror check that decides NHC-direct failover.
+        addLiveLog(`NHC: advisory list unavailable (${esc(e.message)}), keeping the last one`, '#ffb300');
     }
     rebuildStormMenus();
     // If the panel is open, refresh it for the (possibly changed) advisory number
@@ -7993,7 +8028,8 @@ async function fetchAdeckList() {
         adeckListRaw = all.filter(s => !s.graduated_to);
         if (activeStorm && graduated[activeStorm]) activeStorm = graduated[activeStorm];
     } catch (e) {
-        adeckListRaw = [];
+        // Keep the last good list rather than emptying the storm menus.
+        addLiveLog(`ADECK: storm list unavailable (${esc(e.message)}), keeping the last one`, '#ffb300');
     }
     rebuildStormMenus();
 }
@@ -8833,7 +8869,7 @@ async function openShipsPanel(announce = true) {
             fetch(`/api/adeck?ships=${adeckStorm}`),
             fetch(`/api/adeck?rip=${adeckStorm}`).catch(() => null)
         ]);
-        if (!res.ok) throw new Error(res.status === 500 ? 'no SHIPS diagnostics for this system yet' : `HTTP ${res.status}`);
+        if (!res.ok) throw new Error((res.status === 400 || res.status === 500) ? 'no SHIPS diagnostics for this system yet' : `HTTP ${res.status}`);
         const s = parseShips(await res.text());
         const a = shipsAssessment(s);
         const rip = (ripRes && ripRes.ok) ? parseRip(await ripRes.text()) : null;
@@ -9255,9 +9291,16 @@ async function fetchNoaaTropicalGis() {
         fetch(cacheBust(`${NHC_BASE}/8/query?where=1%3D1&outFields=*&f=geojson`))
     ]);
 
+    // ArcGIS answers a failed query with HTTP 200 and {error: …}. Treat that as
+    // a failure so the caller fails over to NHC direct instead of drawing an
+    // empty map under a LIVE badge.
+    [coneRes, trackRes, pointsRes, warnRes].forEach(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); });
     const [coneData, trackData, pointsData, warnData] = await Promise.all([
         coneRes.json(), trackRes.json(), pointsRes.json(), warnRes.json()
     ]);
+    [coneData, trackData, pointsData, warnData].forEach(d => {
+        if (d && d.error) throw new Error(`ArcGIS: ${(d.error.message || 'query failed').slice(0, 80)}`);
+    });
     combined.features.push(...await pastP);
 
     // Flag Potential Tropical Cyclones so they can be labeled/styled distinctly
@@ -9314,9 +9357,11 @@ async function fetchNoaaTropicalGis() {
     nhcAdvStorms.forEach(s => {
         const g = nhcGisAdv[s.bin];
         const off = (s.products && s.products.tcp) ? s.products.tcp.adv : '';
-        if (!g || !off || normAdv(g.adv) === normAdv(off)) return;
+        // A storm NHC lists that the mirror does not have at all (a brand-new
+        // system) is the most behind of all, so it fails over too.
+        if (!off || (g && normAdv(g.adv) === normAdv(off))) return;
         stale[s.bin] = {
-            gisAdv: g.adv, gisDate: g.advdate, officialAdv: normAdv(off),
+            gisAdv: g ? g.adv : 'none', gisDate: g ? g.advdate : 'not on the map yet', officialAdv: normAdv(off),
             name: s.name, cls: s.class, issued: s.products.tcp.issued
         };
     });
@@ -9590,8 +9635,11 @@ async function fetchAQI(show) {
                 // Convert raw hourly concentrations to AQI using EPA breakpoints (NOT NowCast)
                 const ozoneRaw = p.OZONE ?? null;
                 const pm25Raw = p.PM25 ?? null;
-                const ozoneAqi = concToAqi(ozoneRaw, 'ozone');
-                const pm25Aqi = concToAqi(pm25Raw, 'pm25');
+                // Monitors that report only an AQI (no raw value) use it as is;
+                // otherwise they plotted as 0 (Good) whatever the air was like.
+                const fromAqi = v => (v != null && v >= 0) ? Math.round(v) : -1;
+                const ozoneAqi = ozoneRaw != null ? concToAqi(ozoneRaw, 'ozone') : fromAqi(p.OZONE_AQI);
+                const pm25Aqi = pm25Raw != null ? concToAqi(pm25Raw, 'pm25') : fromAqi(p.PM25_AQI);
                 const aqi = Math.max(ozoneAqi, pm25Aqi, 0);
                 return {
                     type: 'Feature',
@@ -9739,6 +9787,9 @@ async function fetchFIRMS(show) {
             addLiveLog(`FIRMS: MODIS fetch failed — ${modisRes.reason?.message || 'unknown error'}`, '#ff9900');
         }
 
+        if (viirsRes.status === 'rejected' && modisRes.status === 'rejected') {
+            throw new Error('VIIRS and MODIS both failed - keeping the last detections');
+        }
         const fc = { type: 'FeatureCollection', features: allFeatures };
         Object.values(maps).forEach(m => {
             if (m.getSource('firms-fires')) m.getSource('firms-fires').setData(fc);
@@ -9788,7 +9839,7 @@ async function fetchRiverGauges(show, prefetch) {
                     lo: p.longitude || f.geometry?.coordinates?.[0] || 0,
                     oc: p.status || 'no_flooding',
                     fc: '',  // Forecast not in this endpoint (available in layers 1-15)
-                    os: parseFloat(p.observed) || -999,
+                    os: Number.isFinite(parseFloat(p.observed)) ? parseFloat(p.observed) : -999,   // 0.0 ft is a real stage
                     fs: -999,
                     ou: p.units || 'ft'
                 };
@@ -9875,7 +9926,7 @@ async function showGaugeDetail(gaugeId, lngLat, originalEvent) {
                 </tr>
                 <tr>
                     <td style="color:#aaa; padding:2px 6px 2px 0;">Observed</td>
-                    <td style="padding:2px 6px; color:${obsColor}; font-weight:bold;">${obs.primary > 0 ? obs.primary + ' ' + (obs.primaryUnit || 'ft') : '--'}</td>
+                    <td style="padding:2px 6px; color:${obsColor}; font-weight:bold;">${Number.isFinite(obs.primary) && obs.primary > -900 ? obs.primary + ' ' + (obs.primaryUnit || 'ft') : '--'}</td>
                     <td style="color:${obsColor};">${catLabel(obs.floodCategory)}</td>
                 </tr>
                 <tr>
@@ -10240,7 +10291,9 @@ async function fetchGeoJsonFeed(key, show) {
     try {
         const res = await fetch(cfg.bust ? cacheBust(cfg.url) : cfg.url);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const fc = await res.json();
+        // AWC answers 204 (no body) when nothing is in effect; that means "clear
+        // the map", not an error that leaves expired polygons up.
+        const fc = res.status === 204 ? { features: [] } : await res.json();
         const feats = cfg.pick(fc.features || []);
         const clean = { type: 'FeatureCollection', features: feats };
         Object.values(maps).forEach(m => { if (m.getSource(cfg.source)) m.getSource(cfg.source).setData(clean); });
@@ -10270,7 +10323,7 @@ async function fetchNdbc(show) {
         const res = await fetch('/api/ndbc');
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const text = await res.text();
-        const num = v => (v === 'MM' || v == null) ? null : parseFloat(v);
+        const num = v => { const n = parseFloat(v); return Number.isFinite(n) ? n : null; };   // 'MM', 'NA', … are missing
         const kt = v => v == null ? null : Math.round(v * 1.94384);          // m/s → kt
         const degF = v => v == null ? null : Math.round(v * 9 / 5 + 32);     // °C → °F
         const ft = v => v == null ? null : Math.round(v * 3.281 * 10) / 10;  // m → ft
@@ -10535,9 +10588,20 @@ async function checkNewWarnings() {
             addLiveLog(`WATCHDOG: ${newCount} new alert(s) detected`, '#ffb300');
         }
 
-        // Prune set to prevent memory leak
-        if (warningsSeen.size > 1000) {
-            warningsSeen = new Set([...warningsSeen].slice(-500));
+        // Forget only alerts that have left the feed. Trimming by count dropped
+        // still-active IDs on busy days, and each came back as NEW (log line,
+        // toast and tone) every 15 s.
+        const activeIds = new Set(alerts.map(f => f.properties && f.properties.id).filter(Boolean));
+        warningsSeen = new Set([...warningsSeen].filter(id => activeIds.has(id)));
+        // Drop ticker items for alerts that expired or were cancelled; the list
+        // only ever grew before, so it kept warnings long gone.
+        const tick = document.getElementById('latest-warnings-list');
+        if (tick && activeIds.size) {
+            let gone = 0;
+            [...tick.querySelectorAll('.warning-item[data-alert-id]')].forEach(el => {
+                if (!activeIds.has(el.dataset.alertId)) { el.remove(); gone++; }
+            });
+            if (gone) applyWatchdogFilter();
         }
 
         if (isFirst) {
@@ -10693,6 +10757,7 @@ function buildWarningItem(event, area, severity, props) {
     item.className = `warning-item ${type}`;
     item.style.cursor = 'pointer';
     item.dataset.state = stateStr;  // Comma-separated for multi-state alerts
+    if (props && props.id) item.dataset.alertId = props.id;
     item.dataset.wfo = wfo;
     const time = props?.sent ? new Date(props.sent).toISOString().substring(11, 16) : new Date().toISOString().substring(11, 16);
 
@@ -10941,7 +11006,7 @@ async function startAnimation() {
     // Check what is visible across the ACTIVE tab's panes (other tabs keep
     // running live in the background and must not be drawn into this loop).
     const loopMaps = activeTabMapEntries();
-    const showSat = loopMaps.some(([pid, m]) => isLayerVisible(m, 'satellite-layer') && paneGoesChannels[pid] !== null);
+    const showSat = loopMaps.some(([pid, m]) => isLayerVisible(m, 'satellite-layer') && paneGoesChannels[pid] != null);
     const showGibs = loopMaps.some(([pid, m]) => isLayerVisible(m, 'gibs-sat-layer') && paneGibs[pid]);
     const showRad = loopMaps.some(([, m]) =>
         isLayerVisible(m, 'radar-layer') || isLayerVisible(m, 'site-bref-layer') ||
@@ -10993,14 +11058,15 @@ async function startAnimation() {
     // GOES-West equivalent, so a plain channel loop over a West sector would
     // animate the wrong hemisphere. Send those to GIBS instead of faking it.
     // Read the bird off the pane actually showing a channel, not the active one.
-    const satPaneForLoop = loopMaps.find(([pid, m]) => isLayerVisible(m, 'satellite-layer') && paneGoesChannels[pid] !== null);
+    const satPaneForLoop = loopMaps.find(([pid, m]) => isLayerVisible(m, 'satellite-layer') && paneGoesChannels[pid] != null);
     const satLoopBird = satPaneForLoop ? goesBirdFor(satPaneForLoop[0]) : 'east';
     // A color IR channel with no GIBS product on screen sets the loop's frame
     // times from GIBS Clean IR (see IR_LOOP_VIA_GIBS).
     const irPaneForLoop = loopMaps.find(([pid, m]) => isLayerVisible(m, 'satellite-layer') && loopsOnGibsIr(paneGoesChannels[pid]));
     const loopGibsProd = (showGibs && gibsProdForLoop) || (irPaneForLoop ? 'CleanIR' : null);
     const loopGibsBird = showGibs && gibsProdForLoop ? gibsBirdForLoop : irPaneForLoop ? goesBirdFor(irPaneForLoop[0]) : 'east';
-    if (loopGibsProd && !gibsTimesFor(loopGibsProd, loopGibsBird).length) await fetchGibsTimes(loopGibsProd, loopGibsBird);
+    // Refetch a list older than 5 min, or a loop started hours later plays old frames.
+    if (loopGibsProd && (!gibsTimesFor(loopGibsProd, loopGibsBird).length || !gibsTimesFresh(loopGibsProd, loopGibsBird))) await fetchGibsTimes(loopGibsProd, loopGibsBird);
     if (irPaneForLoop && Number(paneGoesChannels[irPaneForLoop[0]]) !== 13)
         addLiveLog(`LOOP: CH${paneGoesChannels[irPaneForLoop[0]]} loops on Band 13 Clean IR frames, the only color IR with past frames (nearly identical in the IR window)`, '#ffb300');
     if (loopGibsProd) {
@@ -11040,8 +11106,11 @@ async function startAnimation() {
         // MRMS holds ~2 h of 2-minute frames on its time dimension; a longer
         // national loop has to come from the IEM archive (5-min, IEM's own
         // palette), so the two never mix inside one loop.
-        const mrmsTimes = (activeRadarNational && durationMin <= 120) ? await fetchMrmsTimes() : [];
-        if (activeRadarNational && mrmsTimes.length) {
+        // National vs site is a per-pane choice: read it from the active pane,
+        // not the shared flag the last-clicked pane set.
+        const natLoop = isLayerVisible(activeMap, 'radar-layer');
+        const mrmsTimes = (natLoop && durationMin <= 120) ? await fetchMrmsTimes() : [];
+        if (natLoop && mrmsTimes.length) {
             const step = Math.max(stepMin, 2);
             let want = Math.min(Math.floor(durationMin / step) || 1, 24);
             const stride = Math.max(1, Math.round(step / 2));
@@ -11054,7 +11123,7 @@ async function startAnimation() {
                 label: `RAD ${iso.substring(11, 16)}Z`
             }));
             addLiveLog(`LOOP: national frames from MRMS — ${picked.length} × ${step}-min, quality-controlled`, '#33c27a');
-        } else if (activeRadarNational) {
+        } else if (natLoop) {
             if (durationMin > 120) addLiveLog('LOOP: national loops over 2 h come from the IEM archive (5-min); pick 2 Hours or less for MRMS 2-minute frames', '#ffb300');
             if (durationMin <= 55) {
                 // Use IEM pre-rendered frames (fast)
@@ -11172,7 +11241,7 @@ async function startAnimation() {
     // Scoped to the active tab so background tabs aren't loaded with anim layers.
     loopMaps.forEach(([paneId, map]) => {
         const paneCh = paneGoesChannels[paneId];
-        const hadSatVisible = preAnimVisibility[paneId]?.['satellite-layer'] === 'visible' && paneCh !== null;
+        const hadSatVisible = preAnimVisibility[paneId]?.['satellite-layer'] === 'visible' && paneCh != null;
         const gibsProd = paneGibs[paneId];
         const hadGibsVisible = preAnimVisibility[paneId]?.['gibs-sat-layer'] === 'visible' && gibsProd;
 
@@ -11248,7 +11317,7 @@ async function startAnimation() {
                             'raster-resampling': 'nearest',
                             'raster-fade-duration': 0
                         }
-                    }, firstBoundaryLayer(map));
+                    }, radarOverlayAnchor(map));
                 }
             });
         }
@@ -11279,7 +11348,7 @@ async function startAnimation() {
                             'raster-resampling': 'nearest',
                             'raster-fade-duration': 0
                         }
-                    }, firstBoundaryLayer(map));   // keep boundaries above loop frames
+                    }, radarOverlayAnchor(map));   // warnings, lightning and boundaries stay above loop frames
                 }
             }
         }
@@ -11459,7 +11528,7 @@ function renderCurrentFrame() {
         if (!el) return;
         const snap = preAnimVisibility[paneId];
         const paneCh = paneGoesChannels[paneId];
-        const hadSat = snap?.['satellite-layer'] === 'visible' && paneCh !== null;
+        const hadSat = snap?.['satellite-layer'] === 'visible' && paneCh != null;
         const hadNatRad = snap?.['radar-layer'] === 'visible';
         const hadSiteRad = snap?.['site-bref-layer'] === 'visible' ||
                            snap?.['site-bvel-layer'] === 'visible' ||
@@ -11468,6 +11537,10 @@ function renderCurrentFrame() {
                            snap?.['site-boha-layer'] === 'visible';
         const parts = [];
         if (hadSat && satFrame) parts.push(`CH${paneCh} ${satFrame.label.replace('SAT ', '')}`);
+        const gibsProd = paneGibs[paneId];
+        if (snap?.['gibs-sat-layer'] === 'visible' && gibsProd && satFrame && GIBS_PRODUCTS[gibsProd]) {
+            parts.push(`${GIBS_PRODUCTS[gibsProd].label || gibsProd} ${satFrame.label.replace('SAT ', '')}`);
+        }
         if (hadSiteRad && radFrame) {
             const paneSite = (paneRadarSites[paneId] || 'DGX').toUpperCase();
             const paneProduct = (paneRadarProducts[paneId] || 'sr_bref').toUpperCase().replace('SR_', '');
@@ -11552,7 +11625,7 @@ function armLoopLive(radFrames, showL3) {
     const l3 = paneL3[pid];
     const site = (l3 && showL3 && l3.station) || paneRadarSites[pid];
     const newest = radFrames.length ? +radFrames[radFrames.length - 1].time : Date.now();
-    if (activeRadarNational && !(l3 && showL3)) loopLive = { mrms: true, newest };
+    if (maps[pid] && isLayerVisible(maps[pid], 'radar-layer') && !(l3 && showL3)) loopLive = { mrms: true, newest };
     else if (site && !String(site).includes('nexrad')) {
         const prod = l3 && showL3 ? 'sr_bref' : (paneRadarProducts[pid] || 'sr_bref');
         const t = siteRadarTimes[String(site).toUpperCase()];
@@ -11892,13 +11965,21 @@ function initSoundingModal() {
             }
             addLiveLog(`SOUNDING: ${station} loaded from SPC`, '#00ff88');
         } catch {
-            // Fallback: UWyo
-            const parts = selectedDate?.split('-') || [];
-            const yr = parts[0];
-            const mo = parts[1];
-            const dy = parts[2];
-            const hh = (time === 'latest') ? '12' : time;
-            const uwyoUrl = `https://weather.uwyo.edu/upperair/images/${yr}${mo}${dy}${hh}.72451.skewt.gif`;
+            // Fallback: UWyo, for THIS station. It used to be hardcoded to 72451
+            // (Dodge City), so any SPC miss showed a Kansas sounding.
+            const site = RAOB_SITES[station.length === 3 ? 'K' + station : station];
+            if (!site) throw new Error(`SPC has no image for ${station} and no WMO number is known for a fallback`);
+            let yr, mo, dy, hh;
+            if (time === 'latest' || !selectedDate) {
+                // Newest 00Z/12Z sounding, allowing ~1.5 h for it to arrive.
+                const t = new Date(Date.now() - 90 * 60000);
+                const syn = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate(), t.getUTCHours() >= 12 ? 12 : 0));
+                yr = syn.getUTCFullYear(); mo = String(syn.getUTCMonth() + 1).padStart(2, '0');
+                dy = String(syn.getUTCDate()).padStart(2, '0'); hh = String(syn.getUTCHours()).padStart(2, '0');
+            } else {
+                [yr, mo, dy] = selectedDate.split('-'); hh = time;
+            }
+            const uwyoUrl = `https://weather.uwyo.edu/upperair/images/${yr}${mo}${dy}${hh}.${site[2]}.skewt.gif`;
             
             if (img) {
                 img.src = uwyoUrl;
@@ -12581,6 +12662,7 @@ async function loadMeteogramAt(latNum, lonNum, presetLabel) {
         const placeName = rl.city ? `${rl.city}, ${rl.state}` : (presetLabel || `${lat}, ${lon}`);
         if (locEl) locEl.textContent = `${placeName} · ${lat}, ${lon} · ${pp.gridId || ''} ${pp.gridX || ''},${pp.gridY || ''}`;
 
+        if (!pp.forecastHourly) throw new Error('NWS has no forecast grid at this point (offshore or outside an office area)');
         const hRes = await fetch(pp.forecastHourly, { headers: { 'Accept': 'application/geo+json' } });
         if (!hRes.ok) throw new Error(`hourly ${hRes.status}`);
         const hj = await hRes.json();
@@ -13036,6 +13118,7 @@ async function fetchWinterNws(lat, lon) {
     const p = await fetch(`https://api.weather.gov/points/${lat},${lon}`, opt);
     if (!p.ok) throw new Error(p.status === 404 ? 'U.S. only' : `NWS HTTP ${p.status}`);
     const pj = (await p.json()).properties;
+    if (!pj.forecastGridData) throw new Error('no NWS grid here');
     const g = await fetch(pj.forecastGridData, opt);
     if (!g.ok) throw new Error(`NWS HTTP ${g.status}`);
     const w = winterFromNws((await g.json()).properties);
@@ -14000,13 +14083,11 @@ function initProductSidebar() {
                 const isNational = siteVal.includes('nexrad');
 
                 if (isNational) {
-                    activeRadarNational = isActive;
                     map.setLayoutProperty('radar-layer', 'visibility', isActive ? 'visible' : 'none');
                     ['site-bref-layer', 'site-bvel-layer', 'site-bdhc-layer', 'site-bdsa-layer', 'site-boha-layer'].forEach(l => {
                         if (map.getLayer(l)) map.setLayoutProperty(l, 'visibility', 'none');
                     });
                 } else {
-                    activeRadarNational = false;
                     paneRadarProducts[activePaneId] = 'sr_bref';
                     map.setLayoutProperty('radar-layer', 'visibility', 'none');
                     if (isActive && map.getSource('site-bref')) map.getSource('site-bref').setTiles([siteRadarUrl(siteVal, 'sr_bref')]);
@@ -15243,7 +15324,6 @@ const MOS_ROW_LABELS = {
     lp1: 'LP1', lc1: 'LC1', cp1: 'CP1', cc1: 'CC1'
 };
 
-let mosCache = {};   // `${station}|${model}` -> { rows, fetched }
 
 // IEM returns MOS times as UTC values but writes them WITHOUT a zone designator
 // ("2026-07-28T06:00:00.000", or "2026-07-28 06:00"). A bare date-time is parsed
@@ -15297,7 +15377,6 @@ async function loadMos(stationRaw, modelId) {
         const j = await res.json();
         const rows = j.data || [];
         if (!rows.length) throw new Error(`${def.label} has no current bulletin for ${station}. It may not be an issuance site for this model.`);
-        mosCache[`${station}|${def.id}`] = { rows, fetched: Date.now() };
         renderMosTable(station, def, rows);
         if (locEl) locEl.textContent = `${station} · ${def.label} · run ${rows[0].runtime || '—'}Z`;
     } catch (e) {
@@ -15589,7 +15668,6 @@ function initRadarSiteSelector() {
             if (isNational) {
                 if (badge) { badge.textContent = 'National'; badge.className = 'badge blue'; }
                 if (refBtn?.classList.contains('active')) {
-                    activeRadarNational = true;
                     ['site-bref-layer', 'site-bvel-layer', 'site-bdhc-layer', 'site-bdsa-layer', 'site-boha-layer'].forEach(l => {
                         if (map.getLayer(l)) map.setLayoutProperty(l, 'visibility', 'none');
                     });
@@ -15600,7 +15678,6 @@ function initRadarSiteSelector() {
                 if (badge) { badge.textContent = site; badge.className = 'badge orange'; }
 
                 if (radarActive) {
-                    activeRadarNational = false;
                     const prod = paneRadarProducts[activePaneId] || 'sr_bref';
                     if (map.getLayer('radar-layer')) map.setLayoutProperty('radar-layer', 'visibility', 'none');
                     ['site-bref-layer', 'site-bvel-layer', 'site-bdhc-layer', 'site-bdsa-layer', 'site-boha-layer'].forEach(l => {
@@ -15707,6 +15784,11 @@ function initContextMenu() {
                     break;
                 }
                 case 'toggle-sat':
+                    // A pane with no channel yet gets IR (13) rather than CHundefined tiles.
+                    if (paneGoesChannels[paneId] == null && !isLayerVisible(map, 'satellite-layer') && map.getSource('satellite')) {
+                        paneGoesChannels[paneId] = 13;
+                        map.getSource('satellite').setTiles([cacheBust(goesChannelUrl(13, goesSectorFor(paneId)))]);
+                    }
                     toggleMapLayer(map, 'satellite-layer');
                     addLiveLog(`PANE ${paneId}: Satellite toggled`, '#00e5ff');
                     break;
@@ -16038,7 +16120,7 @@ async function loadL3Radar(paneId, station, product, opts = {}) {
         } else {
             map.addSource('radar-l3', { type: 'image', url: data.image, coordinates: data.coordinates });
             map.addLayer({ id: 'radar-l3-layer', type: 'raster', source: 'radar-l3',
-                paint: { 'raster-opacity': 0.85, 'raster-fade-duration': 0 } }, firstBoundaryLayer(map));
+                paint: { 'raster-opacity': 0.85, 'raster-fade-duration': 0 } }, radarOverlayAnchor(map));
         }
         map.setLayoutProperty('radar-l3-layer', 'visibility', 'visible');
         paneL3[paneId] = { station, product, meta: data.meta };
@@ -16086,7 +16168,7 @@ async function loadMrmsSevere(paneId, product, opts = {}) {
         } else {
             map.addSource('mrms-sev', { type: 'image', url: data.image, coordinates: data.coordinates });
             map.addLayer({ id: 'mrms-sev-layer', type: 'raster', source: 'mrms-sev',
-                paint: { 'raster-opacity': 0.9, 'raster-fade-duration': 0, 'raster-resampling': 'nearest' } }, firstBoundaryLayer(map));
+                paint: { 'raster-opacity': 0.9, 'raster-fade-duration': 0, 'raster-resampling': 'nearest' } }, radarOverlayAnchor(map));
         }
         map.setLayoutProperty('mrms-sev-layer', 'visibility', 'visible');
         paneMrmsSev[paneId] = { product, center: [lat, lon], meta: data.meta };
@@ -16123,7 +16205,7 @@ const L3_OFFERED = /^[NL][0A1B23]C$/;
 
 // Level III products with a tilt in their name (N0B, NAG, N1H…); HHC, DVL,
 // EET, DAA and DTA are single-layer products and get no tilt control.
-const L3_TILTABLE = /^N[0A1B23][BGCXKSHU]$/;
+const L3_TILTABLE = /^[NL][0A1B23][BGCXKSHU]$/;
 
 function clearL3Radar(paneId) {
     const map = maps[paneId];
@@ -16169,7 +16251,7 @@ async function loadGibsLive(paneId, prodKey) {
         map.addSource('gibs-sat', { type: 'raster', tiles: [url], tileSize: 256, maxzoom: p.max });
         map.addLayer({ id: 'gibs-sat-layer', type: 'raster', source: 'gibs-sat',
             layout: { visibility: 'none' }, paint: { 'raster-opacity': 0.85, 'raster-fade-duration': 0 } },
-            firstBoundaryLayer(map));   // keep boundaries above the GIBS imagery
+            map.getLayer('radar-layer') ? 'radar-layer' : firstBoundaryLayer(map));   // satellite under radar, like the IEM satellite
     }
     map.setLayoutProperty('gibs-sat-layer', 'visibility', 'visible');
     updateHealth('gibsSat');
@@ -16907,11 +16989,20 @@ function applyPaneRestore(paneId) {
     // sector and which bird the GIBS product loads.
     if (GOES_SECTORS[conf.goesSector]) paneGoesSector[paneId] = conf.goesSector;
     try {
+        // Satellite, site radar and a Level III overlay restore independently:
+        // a pane can show all three (this was an if/else chain that kept one).
+        if (conf.l3 && conf.l3.station && conf.l3.product && L3_OFFERED.test(conf.l3.product)) {
+            loadL3Radar(paneId, conf.l3.station, conf.l3.product);
+        }
         if (conf.gibs) {
             loadGibsLive(paneId, conf.gibs);
-        } else if (conf.l3 && conf.l3.station && conf.l3.product && L3_OFFERED.test(conf.l3.product)) {
-            loadL3Radar(paneId, conf.l3.station, conf.l3.product);
-        } else if (conf.radarVisible && conf.radarProduct) {
+        } else if (conf.satVisible && conf.goesChannel != null) {
+            // IEM single-channel GOES: repoint the satellite source + show it
+            if (map.getSource('satellite')) map.getSource('satellite').setTiles([goesChannelUrl(conf.goesChannel, goesSectorFor(paneId))]);
+            if (map.getLayer('satellite-layer')) map.setLayoutProperty('satellite-layer', 'visibility', 'visible');
+            if (paneId === activePaneId) activeGoesChannel = conf.goesChannel;
+        }
+        if (conf.radarVisible && conf.radarProduct) {
             // NEXRAD site radar: show the product's layer + (re)point its tiles
             const layerByProduct = {
                 sr_bref: 'site-bref-layer', sr_bvel: 'site-bvel-layer',
@@ -16924,11 +17015,6 @@ function applyPaneRestore(paneId) {
                 if (map.getSource(srcId)) map.getSource(srcId).setTiles([siteRadarUrl(site, conf.radarProduct)]);
                 map.setLayoutProperty(lyr, 'visibility', 'visible');
             }
-        } else if (conf.satVisible && conf.goesChannel != null) {
-            // IEM single-channel GOES: repoint the satellite source + show it
-            if (map.getSource('satellite')) map.getSource('satellite').setTiles([goesChannelUrl(conf.goesChannel, goesSectorFor(paneId))]);
-            if (map.getLayer('satellite-layer')) map.setLayoutProperty('satellite-layer', 'visibility', 'visible');
-            if (paneId === activePaneId) activeGoesChannel = conf.goesChannel;
         }
     } catch (_) {}
     // Overlay products are re-applied by re-clicking their sidebar items (queue
@@ -17060,6 +17146,9 @@ function loadTabs() {
         if (!data || !Array.isArray(data.tabs) || !data.tabs.length) return false;
         tabSeq = data.tabSeq || data.tabs.length;
         data.tabs.forEach(t => {
+            // Tab ids reach innerHTML; an imported settings file could carry any
+            // string, so only the app's own t1, t2… form is accepted.
+            if (!/^t\d{1,4}$/.test(String(t.id))) return;
             tabs[t.id] = { id: t.id, name: t.name || t.id, layout: t.layout || 1 };
             buildTabGrid(t.id, t.layout || 1);
             Object.entries(t.panes || {}).forEach(([pid, conf]) => {
@@ -17208,7 +17297,8 @@ function startAutoRefresh() {
     // National mosaic — MRMS publishes every 2 min, so refresh at that cadence.
     setInterval(() => {
         if (isPlaying) return;
-        if (!activeRadarNational) return;
+        // Any pane on the national mosaic, whatever another pane shows.
+        if (!Object.values(maps).some(m => isLayerVisible(m, 'radar-layer'))) return;
         const url = cacheBust(nationalRadarUrl());
         Object.values(maps).forEach(m => {
             if (m.getSource('radar')) m.getSource('radar').setTiles([url]);
@@ -17253,7 +17343,7 @@ function startAutoRefresh() {
         let anyEast = false;
         Object.entries(maps).forEach(([paneId, m]) => {
             const ch = paneGoesChannels[paneId];
-            if (ch === null || !m.getSource('satellite') || !isLayerVisible(m, 'satellite-layer')) return;
+            if (ch == null || !m.getSource('satellite') || !isLayerVisible(m, 'satellite-layer')) return;   // undefined too: never request CHundefined tiles
             const secKey = goesSectorFor(paneId);
             const sec = goesSectorDef(secKey);
             const due = Date.now() - (lastSatRefresh[paneId] || 0) >= sec.cadenceMs;
@@ -18092,6 +18182,13 @@ function initSyncButton() {
 // date when you ship something users would notice — a "NEW" dot shows until the
 // user opens the panel (tracked in localStorage by the newest release date).
 const CHANGELOG = [
+    { date: 'Dec 6, 2026 (update 5)', items: [
+        '<b>Warnings keep working in a background tab.</b> Every timer paused while the browser tab was hidden, the warning watchdog included, so a tornado warning issued while you were in another tab only appeared when you came back. Warnings and watches now keep polling. On busy days the watchdog could also re-announce still-active warnings as NEW every 15 seconds (it trimmed its memory by count); it now forgets only alerts that have left the feed, and expired or cancelled warnings drop out of the list.',
+        '<b>CC is in the right place.</b> Level III and Level II overlays were drawn about 4.5 km too far north near the radar at Jackson\'s 300 km range (more at longer range), so a debris signature sat north of the velocity couplet. They now line up with the site radar, and a dropped radial no longer shifts the rest of the sweep.',
+        '<b>Layer order:</b> warning polygons and lightning now draw above the radar overlays (CC, MRMS, loop frames), and live GIBS satellite under the radar. Lightning used to sit under the radar.',
+        '<b>Tropical:</b> if NOAA\'s map service answers with an error, or a brand-new storm is missing from it, the app now fails over to NHC\'s own graphics instead of showing no storm; a failed advisory list keeps the last one. Recon observations that cross 00Z keep the right date.',
+        '<b>Fixes:</b> Robins AFB radar (JGX, was misspelled) and new sites Dover AFB (DOX) and Vandenberg (VBX); Level II CC tilt arrows; AirNow monitors that report only an AQI no longer show as Good; an IEM or FIRMS outage keeps the last data instead of an empty map marked LIVE; expired aviation polygons clear when AWC has none; zero and negative river stages show; the Skew-T fallback shows your station instead of Dodge City; a GIBS satellite time list can no longer freeze weeks behind; site radar stops reloading tiles when there is no new scan; flash-flood MPDs with two areas draw both; shared display links can only select product items.'
+    ]},
     { date: 'Dec 6, 2026 (update 4)', items: [
         '<b>Super-res CC is now live.</b> Level II volumes are only posted once the whole volume ends, so Correlation Coefficient · SR ran 6-10 minutes behind the site reflectivity. It now reads the real-time Level II feed (the radar\'s data in pieces every few seconds) and shows the newest complete 0.5° cut, including SAILS rescans in the middle of a volume: about 1-2 minutes after the radar scans, often newer than the site reflectivity beside it. Older loop frames still come from the archive.',
         '<b>One time per product.</b> The radar list in each pane showed a second line such as "L2 0.1s · 13:49Z": the radar\'s data-feed delay and the last time NWS heard from it, which looked like a newer scan time. That line is gone; each product shows only its own scan time, and an unusual feed delay (30 s or more) appears in amber on the status line.'
@@ -19110,7 +19207,7 @@ function initInterrogationTools() {
 // Fires only for high-urgency, action-forcing warnings as they are issued. Hooked
 // off the watchdog's existing new-alert detection (no extra polling).
 
-window.alertVizTone = (localStorage.getItem('fxnet_alertviz_tone') !== '0');
+window.alertVizTone = (() => { try { return localStorage.getItem('fxnet_alertviz_tone') !== '0'; } catch (_) { return true; } })();
 
 function _geomCentroid(geom) {
     if (!geom) return null;
@@ -19248,9 +19345,18 @@ function procLayerCount(proc) {
     }
     return (proc && proc.active && proc.active.length) || 0;
 }
+// Records come from saved procedures and from #v= share links, which anyone can
+// craft, and the selector is then clicked. Only plain product codes are allowed,
+// so a link can never select (and click) anything but a product row.
+const _PROC_VALUE = /^[A-Za-z0-9_.-]{1,40}$/;
 function _procItemSelector(rec) {
+    if (!rec || !_PROC_VALUE.test(String(rec.layer))) return '.product-item[data-layer="__invalid__"]';
     let s = `.product-item[data-layer="${rec.layer}"]`;
-    PROC_ATTRS.forEach(k => { if (rec[k] != null) s += `[data-${k}="${rec[k]}"]`; });
+    PROC_ATTRS.forEach(k => {
+        if (rec[k] == null) return;
+        if (!_PROC_VALUE.test(String(rec[k]))) { s = '.product-item[data-layer="__invalid__"]'; return; }
+        s += `[data-${k}="${rec[k]}"]`;
+    });
     return s;
 }
 async function applyProcedure(proc) {
@@ -20917,7 +21023,7 @@ function init() {
     // Start warning watchdog (check every 15 seconds for rapid convective updates)
     addLiveLog('WATCHDOG: National feed monitoring active (15s polling)', '#00ff88');
     checkNewWarnings();
-    setInterval(() => guardedRefresh('warnings', checkNewWarnings), 15 * 1000);
+    (window.setIntervalAlways || setInterval)(() => guardedRefresh('warnings', checkNewWarnings), 15 * 1000);
 
     // Playing loops pick up each new scan (see loopLiveTick).
     setInterval(loopLiveTick, 30 * 1000);
@@ -20952,22 +21058,15 @@ function init() {
         if (!isPlaying) refreshTimestampLabel();   // update L3 time on all panes
     }, 120 * 1000);
 
-    // GIBS satellite — refresh latest frame + warm loop time-list (skip while looping)
-    setInterval(() => {
-        if (isPlaying) return;
-        Object.keys(paneGibs).forEach(pid => {
-            const prod = paneGibs[pid];
-            if (prod && maps[pid] && isLayerVisible(maps[pid], 'gibs-sat-layer')) {
-                loadGibsLive(pid, prod);
-            }
-        });
-    }, 150 * 1000);
+    // (GIBS satellite refreshes in the 5-min block of the satellite timer above,
+    // which only retiles when GIBS has a newer frame.)
 
     // ─── Enhanced Warning Pulse Animation ───
     // Smoothly oscillates opacity of IBW (Impact-Based Warning) overlay layers
     // to create a pulsing "danger" effect for Considerable/Catastrophic/Emergency polygons
     let enhancedPulsePhase = 0;
     setInterval(() => {
+        if (!lastIbwCount) return;   // nothing to pulse: skip 60 paint updates a second per map
         enhancedPulsePhase = (enhancedPulsePhase + 1) % 60;
         const t = Math.abs(Math.sin(enhancedPulsePhase * Math.PI / 30));
         const fillOp = 0.10 + 0.40 * t;
@@ -20987,7 +21086,7 @@ function init() {
 
     // Start watch vector monitoring simultaneously with warnings (15s polling for zero lag)
     checkNewWatches();
-    setInterval(() => guardedRefresh('watches', checkNewWatches), 15 * 1000);
+    (window.setIntervalAlways || setInterval)(() => guardedRefresh('watches', checkNewWatches), 15 * 1000);
 
     // Load Great Lakes vector boundaries
     fetchGreatLakes();

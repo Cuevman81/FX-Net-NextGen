@@ -30,7 +30,8 @@ def latest_probsevere():
     listing = _fetch(LISTING_URL, timeout=15).decode('utf-8', 'replace')
     names = FILE_RE.findall(listing)
     if not names:
-        raise ValueError('no ProbSevere files found in listing')
+        # An empty listing is NCEP's problem, not a bad request: 502, never cached.
+        raise RuntimeError('no ProbSevere files found in listing')
     newest = sorted(set(names))[-1]
     raw = _fetch(LISTING_URL + newest, timeout=15)
     data = json.loads(raw)
@@ -90,5 +91,6 @@ class handler(BaseHTTPRequestHandler):
             self.send_response(502)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Access-Control-Allow-Origin', '*')
+            self.send_header('Cache-Control', 'no-store')
             self.end_headers()
             self.wfile.write(json.dumps({'error': 'upstream fetch failed'}).encode())

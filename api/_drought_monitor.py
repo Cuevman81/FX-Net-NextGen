@@ -66,9 +66,9 @@ def slim_usdm(raw):
 
 
 def _fetch_usdm():
-    """Newest published USDM week, falling back one week if today's Tuesday
-    file is not up yet."""
-    today = datetime.date.today()
+    """Newest published USDM week: this week's Tuesday file, or up to three weeks
+    back (a holiday or a late release can skip a week). UTC, not local time."""
+    today = datetime.datetime.now(datetime.timezone.utc).date()
     tuesday = today - datetime.timedelta(days=(today.weekday() - 1) % 7)
 
     def get(day):
@@ -77,12 +77,12 @@ def _fetch_usdm():
         with urllib.request.urlopen(req, timeout=25) as response:
             return response.read()
 
-    try:
-        return get(tuesday)
-    except urllib.error.HTTPError as err:
-        if err.code != 404:
-            raise
-        return get(tuesday - datetime.timedelta(days=7))
+    for weeks in range(4):
+        try:
+            return get(tuesday - datetime.timedelta(days=7 * weeks))
+        except urllib.error.HTTPError as err:
+            if err.code != 404 or weeks == 3:
+                raise
 
 
 class handler(BaseHTTPRequestHandler):

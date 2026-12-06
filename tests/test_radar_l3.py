@@ -81,6 +81,35 @@ class TestMrms(unittest.TestCase):
             R.mrms_region(X, (0, 0, 0), grid, 33.0, 10.0)
 
 
+class TestPolarGeometry(unittest.TestCase):
+    def _dec(self, lat, maxr, gate=0.25):
+        n = int(maxr / gate)
+        return dict(lat=lat, lon=-90.0, max_range=maxr, gate_km=gate, num_bins=n,
+                    az=np.arange(0, 360, 1.0), first_bin=0)
+
+    def test_radar_lands_on_its_true_latitude_in_mercator(self):
+        for lat, maxr in ((32.3, 300.0), (45.0, 460.0)):
+            d = self._dec(lat, maxr)
+            size, ri, gi, inside, coords = R._resample_polar(d)
+            r, c = np.unravel_index(np.argmin(np.where(inside, gi, 10 ** 6)), gi.shape)
+            my = lambda la: math.log(math.tan(math.pi / 4 + math.radians(la) / 2))
+            n, s = coords[0][1], coords[2][1]
+            y = my(n) + (my(s) - my(n)) * (r + 0.5) / size          # where MapLibre draws that row
+            drawn = math.degrees(2 * math.atan(math.exp(y)) - math.pi / 2)
+            self.assertLess(abs(drawn - lat) * 111.32, 0.5, (lat, maxr))   # was 4.5 km and 16 km
+            self.assertLess(abs(c + 0.5 - size / 2), 2)
+
+    def test_azimuth_follows_start_angles_even_with_a_missing_radial(self):
+        d = self._dec(35.0, 50.0)
+        d['az'] = np.array([a for a in range(360) if a != 90], float)   # radial at 90 deg dropped
+        size, ri, gi, inside, coords = R._resample_polar(d)
+        mid = size // 2
+        east = ri[mid, mid + size // 4]                              # due east of the radar
+        self.assertEqual(d['az'][east], 89.0)                        # covered by the 89 deg radial
+        north = ri[mid - size // 4, mid]
+        self.assertIn(d['az'][north], (0.0, 359.0))
+
+
 class TestLevel2Live(unittest.TestCase):
     def test_newest_volume_wraps_at_999(self):
         # KDGX on 2026-12-06: 463..999 then 1..86, plus an orphan 242.

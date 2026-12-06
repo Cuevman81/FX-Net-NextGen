@@ -250,29 +250,55 @@ def legend_for(product):
     return [[('%g' % v), hexc(rgb)] for v, rgb in stops]
 
 
+def _s3_keys(bucket, prefix, start_after=None, pages=4):
+    """Keys under `prefix` (ListObjectsV2), following continuation tokens. A
+    plain v1 listing stops at 1000 keys, which a SAILS-heavy day can pass for
+    one product, and would then keep serving an afternoon scan until 00Z."""
+    from urllib.parse import quote
+    keys, token = [], None
+    for _ in range(pages):
+        url = f"{bucket}/?list-type=2&prefix={quote(prefix)}"
+        if token:
+            url += f"&continuation-token={quote(token)}"
+        elif start_after:
+            url += f"&start-after={quote(start_after)}"
+        req = urllib.request.Request(url, headers={'User-Agent': 'FXNet-Proxy/1.0'})
+        xml = _urlopen(req, 15).read()
+        root = ET.fromstring(xml)
+        ns = {'s3': 'http://s3.amazonaws.com/doc/2006-03-01/'}
+        keys += [c.find('s3:Key', ns).text for c in root.findall('s3:Contents', ns)]
+        t = root.find('s3:NextContinuationToken', ns)
+        if t is None or not t.text:
+            break
+        token = t.text
+    return keys
+
+
 def fetch_latest_key(station, product, offset=0):
     """Newest key for a station/product, or the offset-th scan back (0 = latest).
-    Offsets past today's scans continue into yesterday's."""
+    Lists only the last 3 hours when that is the same UTC day (a few KB instead
+    of a whole day), then the whole day, then yesterday."""
     st3 = station[1:].upper() if (len(station) == 4 and station[0].upper() == 'K') else station.upper()
     now = datetime.now(timezone.utc)
+    early = now - timedelta(hours=3)
+    today = f"{st3}_{product}_{now:%Y_%m_%d}_"
     all_keys = []
-    for day_off in (0, 1):
-        d = now - timedelta(days=day_off)
-        url = f"{L3_BUCKET}/?prefix={st3}_{product}_{d:%Y_%m_%d}_"
+    try:
+        if early.date() == now.date():
+            all_keys = sorted(_s3_keys(L3_BUCKET, today, f"{st3}_{product}_{early:%Y_%m_%d_%H_%M_%S}"))
+        if len(all_keys) <= offset:
+            all_keys = sorted(_s3_keys(L3_BUCKET, today))
+    except SourceTooSlow:
+        raise
+    # today's listing failing is reported, not quietly replaced by yesterday's scan
+    if len(all_keys) <= offset:
         try:
-            req = urllib.request.Request(url, headers={'User-Agent': 'FXNet-Proxy/1.0'})
-            xml = _urlopen(req, 15).read()
-            ns = {'s3': 'http://s3.amazonaws.com/doc/2006-03-01/'}
-            keys = [c.find('s3:Key', ns).text for c in ET.fromstring(xml).findall('s3:Contents', ns)]
-            all_keys = sorted(keys) + all_keys   # yesterday's sort before today's
+            y = now - timedelta(days=1)
+            all_keys = sorted(_s3_keys(L3_BUCKET, f"{st3}_{product}_{y:%Y_%m_%d}_")) + all_keys
         except SourceTooSlow:
             raise
         except Exception:
-            if day_off == 0:
-                raise   # today's listing failed: report it, don't quietly serve yesterday's scan
-            continue
-        if len(all_keys) > offset:
-            break                                 # today already covers the offset
+            pass
     if len(all_keys) > offset:
         return all_keys[-1 - offset]
     return None
@@ -306,7 +332,7 @@ def decode_l3(raw, product):
         vals = special_values(SPECIAL[product]['kind'], codes, th)
     else:
         vals = np.where(codes >= 2, cal['scale'] * codes.astype(np.float32) + cal['offset'], np.nan)
-    return dict(lat=lat, lon=lon, el=el, num_bins=num_bins, num_rad=num_rad,
+    return dict(lat=lat, lon=lon, el=el, num_bins=num_bins, num_rad=num_rad, first_bin=max(0, first_bin),
                 gate_km=cal['gate_km'], max_range=num_bins * cal['gate_km'],
                 az=az, data=vals, name=cal['name'], units=cal['units'], time=prod_time)
 
@@ -329,28 +355,45 @@ RENDER_CAP = 3400
 def _resample_polar(dec):
     """Map each output pixel of a north-up square around the radar to its
     (radial, gate) index. Shared by the 256-level and 16-level renderers.
-    Returns (size, ri, gi, inside, coords)."""
+    Returns (size, ri, gi, inside, coords).
+
+    MapLibre stretches an image source between its corners linearly in Web
+    Mercator, so rows are spaced evenly in Mercator y, not in latitude. Rows
+    linear in latitude drew the radar's own position 4.5 km north at 300 km
+    range and 10.5 km at 460 km (measured 2026-12-06), which put CC debris
+    signatures north of the velocity couplet under them. East-west distance
+    uses each row's own latitude."""
     rlat, rlon, maxr = dec['lat'], dec['lon'], dec['max_range']
     coslat = math.cos(math.radians(rlat))
-    # pixel size ~ gate size (native); capped
     size = int(min(round(2 * maxr / dec['gate_km']), RENDER_CAP))
     dlat = maxr / 111.32
     dlon = maxr / (111.32 * coslat)
-
-    # 1-D axes -> 2-D range/azimuth via broadcasting (avoids full lon/lat meshgrids)
-    ykm = ((np.linspace(rlat + dlat, rlat - dlat, size, dtype=np.float32) - rlat) * 111.32).reshape(size, 1)
-    xkm = ((np.linspace(rlon - dlon, rlon + dlon, size, dtype=np.float32) - rlon) * (111.32 * coslat)).reshape(1, size)
-    rng = np.sqrt(xkm * xkm + ykm * ykm)                       # (size,size) f32
-    azp = (np.degrees(np.arctan2(np.broadcast_to(xkm, rng.shape),
-                                 np.broadcast_to(ykm, rng.shape))) % 360.0)
-    nrad = dec['num_rad']
-    ri = np.round((azp - dec['az'][0]) * (nrad / 360.0)).astype(np.int32) % nrad
-    del azp
-    gi = (rng / dec['gate_km']).astype(np.int32)
-    inside = (gi < dec['num_bins']) & (rng <= maxr)
+    lat_n, lat_s = rlat + dlat, rlat - dlat
+    my = lambda la: math.log(math.tan(math.pi / 4 + math.radians(la) / 2))
+    rows = np.degrees(2 * np.arctan(np.exp(np.linspace(my(lat_n), my(lat_s), size))) - math.pi / 2)
+    ykm = ((rows - rlat) * 111.32).astype(np.float32).reshape(size, 1)
+    kmx = (111.32 * np.cos(np.radians(rows))).astype(np.float32).reshape(size, 1)
+    xdeg = (np.linspace(rlon - dlon, rlon + dlon, size, dtype=np.float32) - rlon).reshape(1, size)
+    xkm = xdeg * kmx                                            # (size,size)
+    rng = np.sqrt(xkm * xkm + ykm * ykm)
+    azp = np.degrees(np.arctan2(xkm, np.broadcast_to(ykm, rng.shape))) % 360.0
+    del xkm
+    # Each radial covers [its start angle, the next one's): look the pixel's
+    # azimuth up among the start angles, so uneven or missing radials do not
+    # shift the rest of the sweep.
+    starts = np.asarray(dec['az'], np.float64) % 360.0
+    order = np.argsort(starts)
+    s_sorted = starts[order]
+    nrad = len(starts)
+    k = (np.searchsorted(s_sorted, azp, side='right') - 1) % nrad
+    ri = order[k].astype(np.int32)
+    del azp, k
+    gi = (rng / dec['gate_km']).astype(np.int32) - int(dec.get('first_bin', 0))
+    inside = (gi >= 0) & (gi < dec['num_bins']) & (rng <= maxr)
+    gi = np.clip(gi, 0, dec['num_bins'] - 1)
     del rng
-    coords = [[rlon - dlon, rlat + dlat], [rlon + dlon, rlat + dlat],
-              [rlon + dlon, rlat - dlat], [rlon - dlon, rlat - dlat]]
+    coords = [[rlon - dlon, lat_n], [rlon + dlon, lat_n],
+              [rlon + dlon, lat_s], [rlon - dlon, lat_s]]
     return size, ri, gi, inside, coords
 
 
@@ -362,7 +405,7 @@ def _palette_png(idx, colors):
     img = Image.fromarray(idx, 'P')
     img.putpalette(palette)
     buf = io.BytesIO()
-    img.save(buf, format='PNG', optimize=True, transparency=0)
+    img.save(buf, format='PNG', compress_level=6, transparency=0)   # optimize=True: 10x slower for 7% smaller
     return buf.getvalue()
 
 
@@ -417,7 +460,7 @@ def decode_l3_v16(raw, product):
         off += nbytes
         bins = np.repeat(row & 0x0F, row >> 4)[:num_bins]
         codes[r, :bins.size] = bins
-    return dict(lat=lat, lon=lon, el=el, num_bins=num_bins, num_rad=num_rad,
+    return dict(lat=lat, lon=lon, el=el, num_bins=num_bins, num_rad=num_rad, first_bin=max(0, first_bin),
                 gate_km=gate_km, max_range=num_bins * gate_km, az=az, codes=codes,
                 name=meta['name'], units=meta['units'], time=prod_time,
                 storm_dir=storm_dir, storm_spd=storm_spd)
@@ -444,7 +487,7 @@ def _pdb_and_buf(raw):
         if raw[o:o + 2] == b'\xff\xff':
             lat = struct.unpack_from('>i', raw, o + 2)[0] / 1000.0
             lon = struct.unpack_from('>i', raw, o + 6)[0] / 1000.0
-            if 15 < lat < 72 and -170 < lon < -60:
+            if -90 < lat < 90 and -180 <= lon <= 180 and (lat or lon):   # Guam is 13N 145E
                 pdb = o
                 break
     if pdb is None:
@@ -991,49 +1034,101 @@ def _l2_scan(data, want_el, moment):
 L2_CHUNKS = 'https://unidata-nexrad-level2-chunks.s3.amazonaws.com'
 
 
-def _l2_newest_volume(vols):
-    """Volume folders count 1-999 and wrap; the newest ends the longest run."""
+def _l2_run_ends(vols):
+    """Volume folders count 1-999 and wrap. Each run of consecutive numbers ends
+    at the newest volume of that run; a restarted RPG can leave several runs."""
     have = set(vols)
-    best = None
-    for v in vols:
-        if ((v - 2) % 999) + 1 in have:
-            continue                           # not the start of a run
-        n, length = v, 1
-        while (n % 999) + 1 in have and length < 999:
-            n, length = (n % 999) + 1, length + 1
-        if best is None or length > best[0]:
-            best = (length, n)
-    return best[1] if best else None
+    return [v for v in vols if (v % 999) + 1 not in have]
+
+
+def _l2_newest_volume(vols):
+    """Longest-run end. Kept for the offline tests; the live path compares the
+    run ends' timestamps instead (see _l2_pick_newest)."""
+    ends = _l2_run_ends(vols)
+    if not ends:
+        return None
+    have = set(vols)
+    def run_len(e):
+        n, k = e, 1
+        while ((n - 2) % 999) + 1 in have and k < 999:
+            n, k = ((n - 2) % 999) + 1, k + 1
+        return k
+    return max(ends, key=run_len)
+
+
+def _in_budget(fn, deadline):
+    """Run fn in a worker thread with the request's network deadline (the
+    budget is thread-local, so pool workers would otherwise have none)."""
+    def wrapped(*a):
+        _budget.deadline = deadline
+        try:
+            return fn(*a)
+        finally:
+            _budget.deadline = None
+    return wrapped
 
 
 def _l2_live_cut(st4, want_el, moment):
+    import concurrent.futures as cf
     hdr = {'User-Agent': 'FXNet-Proxy/1.0'}
+    deadline = getattr(_budget, 'deadline', None)
     lst = lambda q: _urlopen(urllib.request.Request(f'{L2_CHUNKS}/?list-type=2&{q}', headers=hdr), 10).read().decode()
     vols = [int(v) for v in re.findall(rf'<Prefix>{st4}/(\d+)/</Prefix>', lst(f'prefix={st4}/&delimiter=/&max-keys=1000'))]
-    newest = _l2_newest_volume(vols)
-    if newest is None:
+    if not vols:
         return None, {}
+    # The newest volume is the run end whose first piece is newest (piece names
+    # start with the volume's YYYYMMDD-HHMMSS). If every folder exists there is
+    # no run end, so sample the ring instead.
+    ends = _l2_run_ends(vols) or sorted(vols)[::max(1, len(vols) // 24)]
+    first_key = lambda v: (re.findall(r'<Key>([^<]+)</Key>', lst(f'prefix={st4}/{v}/&max-keys=1')) or [''])[0]
+    with cf.ThreadPoolExecutor(8) as ex:
+        stamps = dict(zip(ends, ex.map(_in_budget(first_key, deadline), ends)))
+    newest = max(ends, key=lambda v: stamps[v].rsplit('/', 1)[-1][:15])
+    have = set(vols)
     prev = ((newest - 2) % 999) + 1
-    keys = []
+    vol_keys = {}
     for v in (prev, newest):
-        if v in set(vols):
-            keys += sorted(re.findall(r'<Key>([^<]+)</Key>', lst(f'prefix={st4}/{v}/')),
-                           key=lambda k: int(k.rsplit('-', 2)[1]))
-    got, idx = {}, len(keys)
-    import concurrent.futures as cf
-    fetch = lambda k: _urlopen(urllib.request.Request(f'{L2_CHUNKS}/{k}', headers=hdr), 10).read()
-    while idx > 0 and len(got) < 48:           # ~10 MB at most
-        grp = keys[max(0, idx - 8):idx]
-        idx -= len(grp)
-        with cf.ThreadPoolExecutor(8) as ex:
-            for k, b in zip(grp, ex.map(fetch, grp)):
-                got[k] = b
+        if v in have:
+            vol_keys[v] = sorted(re.findall(r'<Key>([^<]+)</Key>', lst(f'prefix={st4}/{v}/')),
+                                 key=lambda k: int(k.rsplit('-', 2)[1]))
+    fetch = _in_budget(lambda k: _urlopen(urllib.request.Request(f'{L2_CHUNKS}/{k}', headers=hdr), 10).read(), deadline)
+    parsed = {}                                # each piece is decompressed and parsed once
+
+    def parse(keys):
         rads, vol = [], {}
-        for k in keys[idx:]:
-            b = got[k]
-            r, v, _e = _l2_parse(b, 24 if b[:4] == b'AR2V' else 0, moment)
+        for k in keys:
+            r, v = parsed[k]
             rads += r
             vol = vol or v
+        return rads, vol
+
+    def load(keys):
+        need = [k for k in keys if k not in parsed]
+        with cf.ThreadPoolExecutor(8) as ex:
+            for k, b in zip(need, ex.map(fetch, need)):
+                r, v, _e = _l2_parse(b, 24 if b[:4] == b'AR2V' else 0, moment)
+                parsed[k] = (r, v)
+
+    if want_el > 0.6:
+        # 0.9 deg and up are scanned once, early in the volume (SAILS repeats
+        # only the lowest cut), so read forward from the volume's first piece.
+        for v in (newest, prev):
+            keys = vol_keys.get(v, [])
+            for end in range(8, len(keys) + 8, 8):
+                load(keys[:end])
+                cut = _l2_cut_from(parse(keys[:end])[0], want_el)
+                if cut:
+                    return cut, parse(keys[:end])[1]
+                if end >= 48:
+                    break
+        return None, {}
+
+    keys = vol_keys.get(prev, []) + vol_keys.get(newest, [])
+    idx = len(keys)
+    while idx > 0 and len(parsed) < 48:        # ~10 MB at most
+        idx = max(0, idx - 8)
+        load(keys[idx:])
+        rads, vol = parse(keys[idx:])
         cut = _l2_cut_from(rads, want_el, pick_last=True, need_start=idx > 0)
         if cut:
             return cut, vol
@@ -1059,7 +1154,7 @@ def _l2_render(station, product, cut, vol, base, name, key, bytes_read=None):
     jdate, ms = cut['time']
     t = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(days=jdate - 1, milliseconds=int(ms))
     dec = dict(lat=vol['lat'], lon=vol['lon'], el=round(float(cut['el']), 2), num_bins=num_bins, num_rad=nrad,
-               gate_km=gate_km, max_range=num_bins * gate_km, az=np.arange(0, 360, 0.5, dtype=np.float32),
+               gate_km=gate_km, max_range=num_bins * gate_km, az=(np.arange(0, 360, 0.5, dtype=np.float32) - 0.25) % 360,
                data=grid, name=name, units=CAL[base]['units'], time=t.strftime('%Y-%m-%d %H:%M:%SZ'))
     png, coords = render(dec, base)
     meta = {
@@ -1186,8 +1281,13 @@ def decode_mrms(b):
         raise ValueError('unsupported MRMS packing')
     R = struct.unpack_from('>f', s5, 11)[0]
     E, D = _sign_mag16(s5[15:17]), _sign_mag16(s5[17:19])
-    Image.MAX_IMAGE_PIXELS = None              # 98 M pixels is the real grid size
-    X = np.asarray(Image.open(io.BytesIO(s7[5:])))
+    if s5[19] == 0 or len(s7) <= 5:
+        # A field that is one value everywhere (no rotation or hail anywhere)
+        # is sent with 0 bits per value and no image: every point equals R.
+        X = np.zeros((nj, ni), np.uint8)
+    else:
+        Image.MAX_IMAGE_PIXELS = None          # 98 M pixels is the real grid size
+        X = np.asarray(Image.open(io.BytesIO(s7[5:])))
     if X.shape != (nj, ni):
         raise ValueError('MRMS grid size mismatch')
     lon1 = lo1 / 1e6 - 360.0 if lo1 / 1e6 > 180 else lo1 / 1e6

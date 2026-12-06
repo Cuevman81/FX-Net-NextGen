@@ -28,7 +28,9 @@ def _read_dbf(data):
     start = hdrlen
     for r in range(numrec):
         off = start + r * reclen + 1  # +1 skips the deletion flag
-        rec = {}
+        # Keep deleted rows as placeholders: record i must stay paired with
+        # shape i in the .shp, so they are skipped later, not dropped here.
+        rec = {'_deleted': data[start + r * reclen] == 0x2A}
         p = off
         for name, flen in fields:
             rec[name] = data[p:p + flen].decode('latin1').strip()
@@ -67,7 +69,21 @@ def _read_shp_polygons(data):
                 ring.append([pts[2 * j], pts[2 * j + 1]])
             if len(ring) >= 4:
                 rings.append(ring)
-        polys.append(rings)
+        polys.append(_group_rings(rings))
+    return polys
+
+
+def _group_rings(rings):
+    """Shapefile rings -> list of polygons (each [outer, *holes]). Outer rings
+    run clockwise and holes counter-clockwise; putting every ring in one Polygon
+    turned an MPD's second area into a hole in its first."""
+    polys = []
+    for ring in rings:
+        area2 = sum((b[0] - a[0]) * (b[1] + a[1]) for a, b in zip(ring, ring[1:]))
+        if area2 > 0 or not polys:      # clockwise: a new outer ring
+            polys.append([ring])
+        else:
+            polys[-1].append(ring)
     return polys
 
 
@@ -80,16 +96,21 @@ def fetch_active_mpds():
     with urllib.request.urlopen(req, timeout=25) as r:
         raw = r.read()
 
-    zf = zipfile.ZipFile(io.BytesIO(raw))
-    shp_name = next(n for n in zf.namelist() if n.lower().endswith('.shp'))
-    dbf_name = next(n for n in zf.namelist() if n.lower().endswith('.dbf'))
+    # A day without MPDs can come back empty or as a zip with no shapefile:
+    # that is "no MPDs", not an upstream failure.
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw))
+        shp_name = next(n for n in zf.namelist() if n.lower().endswith('.shp'))
+        dbf_name = next(n for n in zf.namelist() if n.lower().endswith('.dbf'))
+    except (zipfile.BadZipFile, StopIteration):
+        return {'type': 'FeatureCollection', 'features': []}
     records = _read_dbf(zf.read(dbf_name))
     polys = _read_shp_polygons(zf.read(shp_name))
 
     nowstamp = now.strftime('%Y%m%d%H%M')
     features = []
     for rec, rings in zip(records, polys):
-        if not rings:
+        if not rings or rec.get('_deleted'):
             continue
         issue = rec.get('ISSUE', '')
         expire = rec.get('EXPIRE', '')
@@ -100,7 +121,10 @@ def fetch_active_mpds():
         year = rec.get('YEAR', '')
         link = ''
         if num and year:
-            link = f'https://www.wpc.ncep.noaa.gov/metwatch/metwatch_mpd_multi.php?md={int(num):04d}&yr={year}'
+            try:
+                link = f'https://www.wpc.ncep.noaa.gov/metwatch/metwatch_mpd_multi.php?md={int(float(num)):04d}&yr={year}'
+            except ValueError:
+                link = ''
         features.append({
             'type': 'Feature',
             'properties': {
@@ -114,7 +138,8 @@ def fetch_active_mpds():
                 'fill': MPD_FILL,
                 'stroke': MPD_FILL,
             },
-            'geometry': {'type': 'Polygon', 'coordinates': rings},
+            'geometry': ({'type': 'Polygon', 'coordinates': rings[0]} if len(rings) == 1
+                         else {'type': 'MultiPolygon', 'coordinates': rings}),
         })
     return {'type': 'FeatureCollection', 'features': features}
 
@@ -136,8 +161,9 @@ class handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Access-Control-Allow-Origin', '*')
-            # MPDs are sporadic; 1 min browser / 5 min CDN keeps the IEM fetch rare.
-            self.send_header('Cache-Control', 'public, max-age=60, s-maxage=300')
+            # MPDs are short-fuse flash-flood warnings: a new one should show
+            # within ~1.5 min, while the CDN still shares one IEM fetch.
+            self.send_header('Cache-Control', 'public, max-age=60, s-maxage=90')
             self.end_headers()
             self.wfile.write(body)
         except ValueError as e:

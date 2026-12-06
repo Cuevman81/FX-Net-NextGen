@@ -286,11 +286,14 @@ if os.path.exists(LOG_FILE):
     open(LOG_FILE, 'w').close()
 
 # Allow address reuse so server restarts quickly
-socketserver.TCPServer.allow_reuse_address = True
+socketserver.ThreadingTCPServer.allow_reuse_address = True
+socketserver.ThreadingTCPServer.daemon_threads = True
 
 # Bind loopback only — this is a dev server; don't expose the proxies or the
 # /log endpoint to the rest of the LAN.
-with socketserver.TCPServer(("127.0.0.1", PORT), CustomHandler) as httpd:
+# Threaded: a slow radar decode or upstream read no longer stalls every other
+# request the page makes (production runs each function call separately).
+with socketserver.ThreadingTCPServer(("127.0.0.1", PORT), CustomHandler) as httpd:
     print(f"Serving at http://localhost:{PORT}")
     print(f"Ready to receive logs directly to {LOG_FILE}")
     print("Proxying NOAA/AWC/NDBC feeds on /api/* to bypass CORS")
