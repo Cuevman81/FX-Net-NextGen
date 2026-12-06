@@ -18703,10 +18703,12 @@ const USER_GUIDE = [
     { id: 'radar', title: 'Radar — NEXRAD, Dual-Pol & MRMS', html: `
         <h3>Reflectivity (National vs SITE)</h3>
         <p><b>Reflectivity</b> shows the national mosaic until you pick a site in the SITE selector — then it switches to that site’s super-resolution base reflectivity. <b>Velocity, Hydrometeor Class, Storm Total Precip,</b> and <b>One-Hour Precip</b> are site products (SITE badge) and follow the selected site.</p>
-        <h3>Dual-pol / NODD Level III (multi-tilt)</h3>
+        <p>NCEP posts each scan about 1.3 minutes after the radar takes it, including the quick SAILS low-level rescans during severe weather, and the app checks for a new one every 20 seconds. The time beside each product in the panel's list is that product's scan time; the radar status line shows the VCP, and a feed delay only when it is unusual (30 s or more, in amber).</p>
+        <h3>Correlation Coefficient (Level III and live Level II)</h3>
         <p><b>Correlation Coefficient (CC)</b> is decoded straight from the NEXRAD Level III archive (NODD) for the selected site, with a color key, and in super-res from Level II. It is the one dual-pol moment the site radar does not serve; for reflectivity, velocity, hydrometeor class and precipitation use the site radar items above it, which are sharper.</p>
+        <p><b>CC · SR</b> (Level II super-res) is read live from NOAA's real-time Level II feed: it shows the newest complete 0.5&deg; cut, SAILS rescans included, about 1–2 minutes after the radar scans and often newer than the reflectivity beside it. The first request for a radar can take several seconds. Both CC overlays are drawn above the radar and below lightning and warning polygons, and line up with the site radar under them.</p>
         <ul>
-            <li>A <b>tilt stepper</b> appears on the panel: step CC up/down through the lowest four cuts (0.5&deg; / 0.9&deg; / 1.3&deg; / 1.8&deg;).</li>
+            <li>A <b>tilt stepper</b> appears on the panel for both CC overlays: step up/down through the lowest four cuts (0.5&deg; / 0.9&deg; / 1.3&deg; / 1.8&deg;).</li>
             <li>If a tilt isn’t in the radar’s current scan strategy, the log says so plainly.</li>
             <li>The <b>VAD Wind Profile</b> shows the radar-derived wind profile above the site.</li>
             <li><b>Meso/TVS and Hail Index markers</b> plot the radar’s own detected circulations and hail signatures.</li>
@@ -18738,17 +18740,18 @@ const USER_GUIDE = [
 
     { id: 'loops', title: 'Animation Loops', html: `
         <p>The <b>play button</b> in the bottom toolbar animates whatever the current tab’s panels are showing — radar, satellite, and dual-pol products all loop together, each panel with its own imagery.</p>
+        <p><b>Loops stay live.</b> While a loop plays it checks every 30 seconds for a newer radar scan, and when one arrives the loop rebuilds itself to end on it; frames already loaded come back from the cache, so only the new one is fetched. Site-radar loops use the scans the radar actually took, including SAILS rescans, one per STEP.</p>
         <ul>
             <li><b>DURATION</b> — how far back the loop reaches. <b>STEP</b> — minutes between frames. <b>SPEED</b> — playback rate.</li>
             <li><b>MODE</b> — <i>Forward</i> wraps from the newest frame back to the oldest; <i>Rock</i> reverses direction at each end so motion stays continuous.</li>
             <li><b>DWELL</b> — extra hold on the newest frame before the loop wraps, so the current data registers instead of flashing past.</li>
             <li>The loop <b>waits until every panel has its frames loaded</b>, shows the first frame while loading, then starts all panels in sync (the log announces “rolling”).</li>
-            <li><b>Dual-pol/SRM panels</b> preload their last ~10 volume scans from the NEXRAD archive (a few seconds of “preloading” in the log) and step through real scan times.</li>
+            <li><b>CC panels</b> preload their last ~10 scans (a few seconds of “preloading” in the log) and step through real scan times; the newest Level II CC frame comes from the live feed.</li>
             <li>Pause, step frame-by-frame with the arrows, or stop to return to live data.</li>
             <li>Loops are <b>scoped to their tab</b> — switching tabs stops the loop and restores live layers.</li>
         </ul>
         <h3>Products stay time-matched</h3>
-        <p>Streams publish at different cadences — radar every 5 minutes, GIBS satellite every 10, dual-pol on its own volume-scan schedule. The loop builds a master timeline from the finest-cadence stream and then shows, for every other product, <b>the frame that was actually valid at that time</b>. A 10-minute satellite image simply holds for two radar steps rather than racing ahead.</p>
+        <p>Streams publish at different cadences — radar every 2–6 minutes, GIBS satellite every 10, dual-pol on its own volume-scan schedule. The loop builds a master timeline from the finest-cadence stream and then shows, for every other product, <b>the frame that was actually valid at that time</b>. A 10-minute satellite image simply holds for two radar steps rather than racing ahead.</p>
         <p>When a stream's newest frame is older than the master time — satellite imagery often publishes 30–40 minutes behind — it holds on that newest frame rather than inventing one, and the per-panel label always reports the real time of what you are looking at. If the labels disagree, that difference is genuine publication lag, not drift.</p>
         <h3>Keyboard</h3>
         <p>Loop control is keyboard-first, the way D2D works during an event:</p>
@@ -18939,7 +18942,8 @@ const USER_GUIDE = [
 
     { id: 'watchdog', title: 'Watchdog, AlertViz & Text Products', html: `
         <h3>Watchdog</h3>
-        <p>The warning ticker under NWS WARNINGS monitors the national alert feed continuously. Filter it by <b>state and WFO</b> — the filter persists across sessions. Click any alert for its full text.</p>
+        <p>The warning ticker under NWS WARNINGS monitors the national alert feed every 15 seconds. Filter it by <b>state and WFO</b> — the filter persists across sessions. Click any alert for its full text.</p>
+        <p>Warnings and watches <b>keep updating while the browser tab is in the background</b>; every other feed pauses there and catches up when you return. Expired and cancelled alerts leave the list on their own, and an alert that is still in effect is announced once, not again.</p>
         <h3>AlertViz</h3>
         <p>High-urgency, action-forcing warnings (tornado, PDS…) fire a <b>toast notification</b> the moment they’re issued, with an optional alert tone.</p>
         <h3>Text products</h3>
