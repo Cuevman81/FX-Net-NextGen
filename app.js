@@ -391,17 +391,20 @@ let aqiFcstSeq = 0;   // unique-id counter for async AQI forecast popup injectio
 
 // ═══ DATA HEALTH SYSTEM ═══
 const healthTrackers = {};
+// thresholdMs: how long since the feed last answered before it shows STALE/FAIL.
+// maxAgeMs (optional): how old the data itself may be (its own valid time,
+// see noteHealthValid) before a feed that still answers shows STALE.
 const HEALTH_THRESHOLDS = {
-    radar:    { label: 'NEXRAD Radar',    thresholdMs: 6 * 60 * 1000 },
-    sat:      { label: 'GOES Satellite',  thresholdMs: 10 * 60 * 1000 },
-    lightning:{ label: 'NLDN Lightning',  thresholdMs: 30 * 60 * 1000 },
-    metar:    { label: 'METAR Obs',       thresholdMs: 30 * 60 * 1000 },
+    radar:    { label: 'NEXRAD Radar',    thresholdMs: 6 * 60 * 1000, maxAgeMs: 20 * 60 * 1000 },
+    sat:      { label: 'GOES Satellite',  thresholdMs: 10 * 60 * 1000, maxAgeMs: 45 * 60 * 1000 },
+    lightning:{ label: 'NLDN Lightning',  thresholdMs: 30 * 60 * 1000, maxAgeMs: 40 * 60 * 1000 },
+    metar:    { label: 'METAR Obs',       thresholdMs: 30 * 60 * 1000, maxAgeMs: 90 * 60 * 1000 },
     // Both poll every 15 s, so a few minutes without a good read is already a
     // real outage (15 min let a dead warning feed show LIVE for a quarter hour).
     warnings: { label: 'NWS Warnings',    thresholdMs: 3 * 60 * 1000 },
     watches:  { label: 'NWS Watches',     thresholdMs: 5 * 60 * 1000 },
     hms:      { label: 'HMS Smoke',       thresholdMs: 4 * 60 * 60 * 1000 },
-    aqi:      { label: 'AirNow AQI',      thresholdMs: 2 * 60 * 60 * 1000 },
+    aqi:      { label: 'AirNow AQI',      thresholdMs: 2 * 60 * 60 * 1000, maxAgeMs: 3 * 60 * 60 * 1000 },
     firms:    { label: 'FIRMS Fires',     thresholdMs: 4 * 60 * 60 * 1000 },
     wpcIsobars: { label: 'WPC Isobars',   thresholdMs: 5.5 * 60 * 60 * 1000 },
     // Aged against the bulletin's own VALID time, not our fetch. WPC analyses
@@ -413,7 +416,7 @@ const HEALTH_THRESHOLDS = {
     // Aged by scan time. Clear-air VCPs run ~10-min volumes and a Level II object only
     // appears once its volume ends, so a healthy newest scan can be ~20 min old.
     radarL3:    { label: 'NODD Dual-Pol', thresholdMs: 25 * 60 * 1000 },
-    gibsSat:    { label: 'GIBS Satellite', thresholdMs: 60 * 60 * 1000 },
+    gibsSat:    { label: 'GIBS Satellite', thresholdMs: 60 * 60 * 1000, maxAgeMs: 90 * 60 * 1000 },
     wpcEro:     { label: 'WPC ERO',       thresholdMs: 12 * 60 * 60 * 1000 },
     // Stamped with the source's own advisory/ingest time, not our fetch time.
     // Advisories land every 6 h (3 h when intermediates run) and the files publish
@@ -437,9 +440,9 @@ const HEALTH_THRESHOLDS = {
     cpcTemp:    { label: 'CPC Temp',      thresholdMs: 24 * 60 * 60 * 1000 },
     cpcPrecip:  { label: 'CPC Precip',    thresholdMs: 24 * 60 * 60 * 1000 },
     drought:    { label: 'Drought Monitor', thresholdMs: 7 * 24 * 60 * 60 * 1000 },
-    riverGauges:  { label: 'River Gauges',   thresholdMs: 30 * 60 * 1000 },
-    mrmsEchotops: { label: 'MRMS Echo Tops', thresholdMs: 30 * 60 * 1000 },
-    mrmsQpe:      { label: 'MRMS QPE',       thresholdMs: 30 * 60 * 1000 },
+    riverGauges:  { label: 'River Gauges',   thresholdMs: 30 * 60 * 1000, maxAgeMs: 3 * 60 * 60 * 1000 },
+    mrmsEchotops: { label: 'MRMS Echo Tops', thresholdMs: 30 * 60 * 1000, maxAgeMs: 20 * 60 * 1000 },
+    mrmsQpe:      { label: 'MRMS QPE',       thresholdMs: 30 * 60 * 1000, maxAgeMs: 3 * 60 * 60 * 1000 },
     solar:        { label: 'Solar/Terminator', thresholdMs: 10 * 60 * 1000 },
     sfcIsobars2mb:    { label: 'Isobars 2mb',       thresholdMs: 15 * 60 * 1000 },
     sfcIsotherms:     { label: 'Isotherms',          thresholdMs: 15 * 60 * 1000 },
@@ -447,15 +450,15 @@ const HEALTH_THRESHOLDS = {
     sfcRelh:          { label: 'Rel Humidity',       thresholdMs: 15 * 60 * 1000 },
     sfcIsotachs:      { label: 'Isotachs',           thresholdMs: 15 * 60 * 1000 },
     sfcApparent:      { label: 'Apparent Temp',      thresholdMs: 15 * 60 * 1000 },
-    probSevere:  { label: 'ProbSevere',       thresholdMs: 5 * 60 * 1000 },
+    probSevere:  { label: 'ProbSevere',       thresholdMs: 5 * 60 * 1000, maxAgeMs: 12 * 60 * 1000 },
     nexradAttr:  { label: 'Storm Attributes', thresholdMs: 15 * 60 * 1000 },
     ndfdTemp:    { label: 'NDFD Temp',        thresholdMs: 2 * 60 * 60 * 1000 },
     airSigmet:   { label: 'SIGMET/AIRMET',    thresholdMs: 20 * 60 * 1000 },
     gairmet:     { label: 'G-AIRMET',         thresholdMs: 20 * 60 * 1000 },
-    pireps:      { label: 'PIREPs',           thresholdMs: 20 * 60 * 1000 },
+    pireps:      { label: 'PIREPs',           thresholdMs: 20 * 60 * 1000, maxAgeMs: 90 * 60 * 1000 },
     taf:         { label: 'TAF',              thresholdMs: 30 * 60 * 1000 },
     cwa:         { label: 'CWAs',             thresholdMs: 20 * 60 * 1000 },
-    ndbc:        { label: 'NDBC Buoys',       thresholdMs: 30 * 60 * 1000 },
+    ndbc:        { label: 'NDBC Buoys',       thresholdMs: 30 * 60 * 1000, maxAgeMs: 3 * 60 * 60 * 1000 },
     reconHdob:   { label: 'Recon HDOB Feed',  thresholdMs: 40 * 60 * 1000 },
     adeck:       { label: 'Model Guidance',   thresholdMs: 8 * 60 * 60 * 1000 }
 };
@@ -1053,6 +1056,81 @@ async function fetchSiteRadarTimes(site, force = false) {
         if (!isPlaying) refreshTimestampLabel();
     } catch (e) { /* keep stale/none — label just omits the time */ }
 }
+// Valid times for the map-image layers. Their tiles carry no time, so Data
+// Health used to show only when a layer was switched on or re-tiled, which
+// says nothing about whether the source itself is still advancing. Each source
+// publishes its newest frame time in a small, CORS-open document; this reads
+// those for the layers on screen. Runs every minute; cheap when nothing is on.
+const ECHOTOPS_CAPS_URL = 'https://opengeo.ncep.noaa.gov/geoserver/conus/conus_neet_v18/ows?service=wms&version=1.3.0&request=GetCapabilities';
+const LIGHTNING_CAPS_URL = 'https://nowcoast.noaa.gov/geoserver/lightning_detection/ldn_lightning_strike_density/ows?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetCapabilities';
+async function capsDefaultTime(url) {
+    const r = await fetch(url, { cache: 'no-store' });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const m = /<Dimension name="time"[^>]*default="([^"]+)"/.exec(await r.text());
+    return m ? m[1] : null;
+}
+async function refreshImageryValidTimes() {
+    const mapsOn = layer => Object.entries(maps).filter(([, m]) => isLayerVisible(m, layer));
+    const jobs = [];
+    // Radar: the national mosaic's newest frame and every visible site's scan.
+    const radarTimes = [];
+    if (mapsOn('radar-layer').length) {
+        jobs.push(fetchMrmsTimes().then(t => { if (t.length) radarTimes.push(t[t.length - 1]); }));
+    }
+    Object.entries(maps).forEach(([pid, m]) => {
+        const site = paneRadarSites[pid];
+        if (!site || site.includes('nexrad')) return;
+        if (!['site-bref-layer', 'site-bvel-layer', 'site-bdhc-layer', 'site-bdsa-layer', 'site-boha-layer'].some(l => isLayerVisible(m, l))) return;
+        const t = siteRadarTimes[site.toUpperCase()];
+        const prod = paneRadarProducts[pid] || 'sr_bref';
+        if (t && t[prod]) radarTimes.push(t[prod]);
+    });
+    if (mapsOn('lightning-layer').length) {
+        jobs.push(capsDefaultTime(LIGHTNING_CAPS_URL).then(t => noteHealthValid('lightning', t)).catch(() => {}));
+    }
+    if (mapsOn('mrms-echotops-layer').length) {
+        jobs.push(capsDefaultTime(ECHOTOPS_CAPS_URL).then(t => noteHealthValid('mrmsEchotops', t)).catch(() => {}));
+    }
+    // MRMS QPE (IEM): the accumulation window's end time, per period on screen.
+    const qpe = [...new Set(Object.entries(paneMrmsQpe).filter(([pid, v]) => v && maps[pid] && isLayerVisible(maps[pid], 'mrms-qpe-layer')).map(([, v]) => v))];
+    if (qpe.length) {
+        jobs.push(Promise.all(qpe.map(per =>
+            fetch(`https://mesonet.agron.iastate.edu/data/gis/images/4326/mrms/p${per}.json`, { cache: 'no-store' })
+                .then(r => r.ok ? r.json() : null).then(j => j && j.meta && j.meta.end_valid).catch(() => null)
+        )).then(ts => {
+            // The oldest on screen: one stalled period should not hide behind a fresh one.
+            const ms = ts.map(t => Date.parse(t || '')).filter(Number.isFinite);
+            if (ms.length) noteHealthValid('mrmsQpe', Math.min(...ms));
+        }));
+    }
+    // WPC QPF: issue time of each product on screen (the service's own attribute).
+    const qpf = [...new Set(Object.entries(paneQpf).filter(([pid, v]) => v != null && maps[pid] && isLayerVisible(maps[pid], 'wpc-qpf-layer')).map(([, v]) => v))];
+    if (qpf.length) {
+        jobs.push(Promise.all(qpf.map(id =>
+            fetch(`https://mapservices.weather.noaa.gov/vector/rest/services/precip/wpc_qpf/MapServer/${id}/query?where=1%3D1&outFields=issue_time&returnGeometry=false&resultRecordCount=1&f=json`)
+                .then(r => r.ok ? r.json() : null)
+                .then(j => { const v = j && j.features && j.features[0] && j.features[0].attributes.issue_time; return v ? Date.parse(v.replace(' ', 'T') + 'Z') : null; })
+                .catch(() => null)
+        )).then(ms => { const ok = ms.filter(Number.isFinite); if (ok.length) noteHealthValid('wpcQpf', Math.min(...ok)); }));
+    }
+    // Satellite: IEM's per-sector valid time, the oldest pane on screen.
+    const satTimes = [];
+    Object.entries(maps).forEach(([pid, m]) => {
+        const ch = paneGoesChannels[pid];
+        if (ch == null || !isLayerVisible(m, 'satellite-layer')) return;
+        const v = iemGoesValid[iemValidKey(ch, goesSectorFor(pid))];
+        if (v) satTimes.push(Date.parse(v));
+    });
+    const okSat = satTimes.filter(Number.isFinite);
+    if (okSat.length) noteHealthValid('sat', Math.min(...okSat));
+    const gibs = Object.entries(maps).filter(([pid, m]) => paneGibs[pid] && isLayerVisible(m, 'gibs-sat-layer'))
+        .map(([pid]) => Date.parse(paneGibsTime[pid] || '')).filter(Number.isFinite);
+    if (gibs.length) noteHealthValid('gibsSat', Math.min(...gibs));
+    await Promise.all(jobs);
+    const okRadar = radarTimes.map(t => Date.parse(t)).filter(Number.isFinite);
+    if (okRadar.length) noteHealthValid('radar', Math.min(...okRadar));
+}
+
 // "13:14Z" suffix for a site product, or '' if not known yet.
 function siteTimeSuffix(site, product) {
     const t = siteRadarTimes[(site || '').toUpperCase()];
@@ -1142,21 +1220,57 @@ function addLiveLog(msg, color = '#888') {
 // SECTION 3: DATA HEALTH MONITORING
 // ═══════════════════════════════════════════════════════════════════════════════
 
-function initHealthTracker(id, label, thresholdMs) {
+function initHealthTracker(id, label, thresholdMs, maxAgeMs) {
     healthTrackers[id] = {
         label: label,
         thresholdMs: thresholdMs,
+        maxAgeMs: maxAgeMs || 0,
         status: 'WAIT',
-        lastUpdate: 0
+        lastUpdate: 0,
+        validAt: 0,      // the data's own valid/issue time, when the source says
+        fetchedAt: 0
     };
 }
 
 function updateHealth(id, ts) {
     // ts (optional) stamps the DATA's own valid time instead of the fetch time,
     // so freshness decays against the product's real cadence (e.g. model cycles)
-    if (!healthTrackers[id]) return;
-    healthTrackers[id].status = 'LIVE';
-    healthTrackers[id].lastUpdate = ts || Date.now();
+    const t = healthTrackers[id];
+    if (!t) return;
+    t.status = 'LIVE';
+    t.lastUpdate = ts || Date.now();
+    t.fetchedAt = Date.now();
+    if (ts) t.validAt = ts;
+}
+
+// Record how old the data itself is, separately from whether the feed answered.
+// A feed can answer every poll and still serve an image or file that stopped
+// advancing hours ago; the status clock (lastUpdate) only proves the first.
+// With maxAgeMs set, data older than that shows STALE even while the feed
+// answers. Accepts ms or anything Date.parse reads; ignores junk and future
+// times beyond a few minutes of clock drift.
+function noteHealthValid(id, when) {
+    const t = healthTrackers[id];
+    if (!t || when == null || when === '') return;
+    const ms = typeof when === 'number' ? when : Date.parse(when);
+    if (!Number.isFinite(ms) || ms > Date.now() + 10 * 60 * 1000) return;
+    t.validAt = ms;
+}
+// Newest parseable time in a list (feature times, obs times); null if none.
+function newestTime(values) {
+    let best = null;
+    const lim = Date.now() + 10 * 60 * 1000;
+    values.forEach(v => {
+        const ms = typeof v === 'number' ? v : Date.parse(v || '');
+        if (Number.isFinite(ms) && ms <= lim && (best == null || ms > best)) best = ms;
+    });
+    return best;
+}
+// "1458Z", or "12/02 0953Z" once it is no longer today-ish.
+function healthClock(ms) {
+    const d = new Date(ms);
+    const hhmm = `${String(d.getUTCHours()).padStart(2, '0')}${String(d.getUTCMinutes()).padStart(2, '0')}Z`;
+    return Date.now() - ms > 20 * 3600 * 1000 ? `${d.getUTCMonth() + 1}/${String(d.getUTCDate()).padStart(2, '0')} ${hhmm}` : hhmm;
 }
 
 // Legend "as of" stamp for products whose freshness is the last successful pull
@@ -1173,6 +1287,18 @@ function noteIssued(key, issued, expire, word = 'ISSUED') {
     const e = typeof expire === 'number' ? expire : Date.parse(expire || '');
     if (Number.isFinite(i)) productIssued[key] = { issued: i, expire: Number.isFinite(e) ? e : null, word };
     else delete productIssued[key];
+    // Data Health shows the newest issuance among the products a tracker covers.
+    const hid = issueHealthId(key);
+    if (hid && healthTrackers[hid]) {
+        const newest = newestTime(Object.keys(productIssued).filter(k => issueHealthId(k) === hid).map(k => productIssued[k].issued));
+        healthTrackers[hid].validAt = newest || 0;
+    }
+}
+function issueHealthId(key) {
+    if (/^spc(D[1-3]|Prob|D48)/.test(key)) return 'spcOutlook';
+    if (/^wpcEro/.test(key)) return 'wpcEro';
+    if (/^spcFire/.test(key)) return 'spcFireWx';
+    return ['spcMd', 'wpcMpd', 'drought'].includes(key) ? key : null;
 }
 // SPC GeoJSON: every feature carries ISSUE_ISO/EXPIRE_ISO; the file's issue
 // time is the newest one.
@@ -1202,15 +1328,21 @@ function issuedExpired(key) {
 
 function healthTimeSuffix(id) {
     const t = healthTrackers[id];
-    if (!t || !t.lastUpdate) return '';
-    return ' · ' + new Date(t.lastUpdate).toISOString().substring(11, 16) + 'Z';
+    if (!t) return '';
+    const ms = t.validAt || t.lastUpdate;
+    if (!ms) return '';
+    return ' · ' + new Date(ms).toISOString().substring(11, 16) + 'Z';
 }
 
 function checkHealthStatus() {
     const now = Date.now();
     for (const [id, tracker] of Object.entries(healthTrackers)) {
         if (tracker.lastUpdate === 0) {
-            tracker.status = 'WAIT';
+            // Imagery restored with a saved session never passes through the
+            // click that stamps it, but its data time is known: judge by that.
+            tracker.status = tracker.validAt
+                ? (now - tracker.validAt <= (tracker.maxAgeMs || tracker.thresholdMs) ? 'LIVE' : 'STALE')
+                : 'WAIT';
             continue;
         }
         const elapsed = now - tracker.lastUpdate;
@@ -1221,6 +1353,9 @@ function checkHealthStatus() {
         } else {
             tracker.status = 'FAIL';
         }
+        // The feed answers but its data has stopped advancing.
+        if (tracker.status === 'LIVE' && tracker.maxAgeMs && tracker.validAt &&
+            now - tracker.validAt > tracker.maxAgeMs) tracker.status = 'STALE';
     }
     renderHealthUI();
 }
@@ -1253,9 +1388,22 @@ function renderHealthUI() {
         const t = healthTrackers[id];
         if (!t) return '';
         const color = HEALTH_STATUS_COLOR[t.status] || '#666';
-        const timeStr = t.lastUpdate > 0 ? new Date(t.lastUpdate).toISOString().substring(11, 16) + 'Z' : '--:--';
-        return `<div class="health-row"><span>${t.label}</span>` +
-            `<span class="health-status" style="color:${color};font-weight:bold;">${t.status} ${timeStr}</span></div>`;
+        // The data's own time when the source publishes one; otherwise when we
+        // last fetched it, dimmed and marked so the two are never confused.
+        const fetched = t.fetchedAt ? `fetched ${new Date(t.fetchedAt).toISOString().substring(11, 19)}Z` : 'not fetched yet';
+        let timeHtml, tip;
+        if (t.validAt) {
+            const ageMin = Math.max(0, Math.round((Date.now() - t.validAt) / 60000));
+            const age = ageMin < 120 ? `${ageMin} min` : ageMin < 2880 ? `${Math.round(ageMin / 60)} h` : `${Math.round(ageMin / 1440)} d`;
+            timeHtml = healthClock(t.validAt);
+            tip = `Data valid/issued ${new Date(t.validAt).toISOString().replace('T', ' ').substring(0, 16)}Z (${age} old) · ${fetched}` +
+                (t.maxAgeMs && t.status === 'STALE' && t.lastUpdate && Date.now() - t.lastUpdate <= t.thresholdMs ? ' · feed answers but the data has stopped advancing' : '');
+        } else {
+            timeHtml = t.lastUpdate > 0 ? `<span style="opacity:.55">~${healthClock(t.lastUpdate)}</span>` : '--:--';
+            tip = t.lastUpdate > 0 ? `No data time available (the source publishes none, or nothing is current); ~ is when it was ${fetched.replace('fetched ', 'last fetched at ')}` : 'Not switched on yet';
+        }
+        return `<div class="health-row" title="${esc(tip)}"><span>${t.label}</span>` +
+            `<span class="health-status" style="color:${color};font-weight:bold;">${t.status} ${timeHtml}</span></div>`;
     };
 
     container.innerHTML = groups.map(g => {
@@ -1292,6 +1440,23 @@ function renderHealthUI() {
 // SECTION 4: MAP INITIALIZATION
 // ═══════════════════════════════════════════════════════════════════════════════
 
+// Label fonts are served from this site for the ranges the labels use (Latin,
+// punctuation, arrows, maths, shapes like ▼). MapLibre's demo tile server,
+// which is not meant for production, is only the fallback for a rarer
+// character (an accented place name outside Latin Extended-A, for instance).
+const GLYPHS_URL = location.origin + '/vendor/fonts/{fontstack}/{range}.pbf';
+const SELF_HOSTED_GLYPH_RANGES = new Set(['0-255', '256-511', '8192-8447', '8448-8703', '8704-8959', '9472-9727']);
+function glyphRequest(url, resourceType) {
+    if (resourceType !== 'Glyphs') return { url };
+    const m = /\/vendor\/fonts\/([^/]+)\/(\d+-\d+)\.pbf$/.exec(url);
+    if (!m) return { url };
+    if (!SELF_HOSTED_GLYPH_RANGES.has(m[2])) {
+        return { url: `https://demotiles.maplibre.org/font/${m[1]}/${m[2]}.pbf` };
+    }
+    // The shipped folders use hyphens (Noto-Sans-Regular): no spaces in paths.
+    return { url: url.replace(`/vendor/fonts/${m[1]}/`, `/vendor/fonts/${decodeURIComponent(m[1]).replace(/ /g, '-')}/`) };
+}
+
 function initMap(paneId) {
     if (maps[paneId]) return;
 
@@ -1309,7 +1474,7 @@ function initMap(paneId) {
         container: containerId,
         style: {
             version: 8,
-            glyphs: 'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf',
+            glyphs: GLYPHS_URL,
             sources: {},
             layers: [
                 { id: 'black-bg', type: 'background', paint: { 'background-color': '#000000' } }
@@ -1319,7 +1484,8 @@ function initMap(paneId) {
         zoom: savedView ? savedView[2] : 6,
         // MapLibre 5 takes WebGL context options here (was a top-level option
         // through 3.x); the buffer is kept so pane screenshots/exports work.
-        canvasContextAttributes: { preserveDrawingBuffer: true }
+        canvasContextAttributes: { preserveDrawingBuffer: true },
+        transformRequest: glyphRequest
     });
 
     // Suppress harmless MapLibre tile errors
@@ -1561,7 +1727,7 @@ function setupMapLayers(map, paneId) {
     // bright cloud tops and dark land/ocean on grayscale satellite and radar.
     map.addSource('coastlines', {
         type: 'geojson',
-        data: 'https://d2ad6b4ur7yvpq.cloudfront.net/naturalearth-3.3.0/ne_50m_coastline.geojson'
+        data: location.origin + '/vendor/ne-50m-coastline.json'
     });
     map.addLayer({
         id: 'coastlines-casing-layer',
@@ -1580,7 +1746,7 @@ function setupMapLayers(map, paneId) {
 
     map.addSource('international-borders', {
         type: 'geojson',
-        data: 'https://d2ad6b4ur7yvpq.cloudfront.net/naturalearth-3.3.0/ne_50m_admin_0_boundary_lines_land.geojson'
+        data: location.origin + '/vendor/ne-50m-borders.json'
     });
     map.addLayer({
         id: 'international-borders-casing-layer',
@@ -4914,6 +5080,10 @@ async function fetchMETARs() {
         });
 
         updateHealth('metar');
+        // 90th percentile of observation times, not the newest: one station with
+        // a fast clock would otherwise make a stalled feed look current.
+        const obsMs = allFeatures.map(f => Date.parse(f.properties?.utc_valid || '')).filter(Number.isFinite).sort((x, y) => x - y);
+        if (obsMs.length) noteHealthValid('metar', obsMs[Math.floor(obsMs.length * 0.9)]);
         addLiveLog(`SURFACE: ${allFeatures.length} stations loaded`, '#00ff88');
         refreshTimestampLabel();
     } catch (e) {
@@ -5275,6 +5445,7 @@ async function fetchLSRs(show) {
             .join(', ');
 
         updateHealth('spcLsr');
+        noteHealthValid('spcLsr', newestTime(fc.features.map(f => f.properties.valid)));
         addLiveLog(`SPC: ${fc.features.length} Local Storm Reports loaded (${summary})`, '#ff9900');
     } catch (e) {
         addLiveLog(`SPC LSR ERROR: ${e.message}`, '#ff3333');
@@ -5294,10 +5465,8 @@ async function fetchHMSSmoke(show) {
 
     addLiveLog('HMS: Fetching smoke plume analysis...', '#FFD700');
     try {
-        const url = 'https://services2.arcgis.com/C8EMgrsFcRFL6LrL/arcgis/rest/services/NOAA_Satellite_Smoke_Detection_(v1)/FeatureServer/0/query?where=1%3D1&outFields=*&f=geojson&resultRecordCount=2000';
-        const res = await fetch(url);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
+        const url = 'https://services2.arcgis.com/C8EMgrsFcRFL6LrL/arcgis/rest/services/NOAA_Satellite_Smoke_Detection_(v1)/FeatureServer/0/query?where=1%3D1&outFields=*&orderByFields=FID&f=geojson';
+        const data = await arcgisGeoJsonAll(url, 2000, 5);
 
         // Extract analysis time from features
         if (data.features && data.features.length > 0) {
@@ -5315,6 +5484,7 @@ async function fetchHMSSmoke(show) {
         });
         updateSidebarToActivePane();
         updateHealth('hms');
+        noteHealthValid('hms', newestTime((data.features || []).map(f => (f.properties || {}).End_ || (f.properties || {}).Start)));
         addLiveLog(`HMS: ${data.features?.length || 0} smoke polygons loaded`, '#FFD700');
         refreshTimestampLabel();
     } catch (e) {
@@ -5540,51 +5710,71 @@ function idwGrid(pts, bounds, cols, rows, power = 1.5, searchRadius = 8, minNeig
     const dLon = (bounds.east - bounds.west) / cols;
     const dLat = (bounds.north - bounds.south) / rows;
 
-    // Build spatial bins for faster lookup (~2° bins)
+    // Points bucketed into ~2° bins held as flat arrays (counting sort), so the
+    // inner loop does no string keys or allocation. Squared distances skip the
+    // square root, and power 2 (what the analysis uses) needs no Math.pow.
+    // Same result as the straightforward version, about 4x faster: 114 ms per
+    // field had made a six-field METAR refresh freeze the page for ~1 s.
     const binSize = 2.0;
-    const bins = {};
-    pts.forEach((p, i) => {
-        const bx = Math.floor(p.lon / binSize);
-        const by = Math.floor(p.lat / binSize);
-        const key = `${bx},${by}`;
-        if (!bins[key]) bins[key] = [];
-        bins[key].push(i);
-    });
+    const n = pts.length;
+    const px = new Float64Array(n), py = new Float64Array(n), pv = new Float64Array(n);
+    let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+    const pbx = new Int32Array(n), pby = new Int32Array(n);
+    for (let i = 0; i < n; i++) {
+        px[i] = pts[i].lon; py[i] = pts[i].lat; pv[i] = pts[i].val;
+        pbx[i] = Math.floor(px[i] / binSize); pby[i] = Math.floor(py[i] / binSize);
+        if (pbx[i] < bx0) bx0 = pbx[i];
+        if (pbx[i] > bx1) bx1 = pbx[i];
+        if (pby[i] < by0) by0 = pby[i];
+        if (pby[i] > by1) by1 = pby[i];
+    }
+    if (!n) { grid.fill(NaN); return grid; }
+    const nbx = bx1 - bx0 + 1, nby = by1 - by0 + 1;
+    const start = new Int32Array(nbx * nby + 1);
+    for (let i = 0; i < n; i++) start[(pby[i] - by0) * nbx + (pbx[i] - bx0) + 1]++;
+    for (let b = 0; b < nbx * nby; b++) start[b + 1] += start[b];
+    const fill = start.slice(0, nbx * nby);
+    const order = new Int32Array(n);
+    for (let i = 0; i < n; i++) order[fill[(pby[i] - by0) * nbx + (pbx[i] - bx0)]++] = i;
 
     const searchBins = Math.ceil(searchRadius / binSize);
+    const r2max = searchRadius * searchRadius;
+    const near2 = 0.01 * 0.01;
+    const halfPow = power / 2;
+    const pow2 = power === 2;
 
     for (let r = 0; r < rows; r++) {
         const lat = bounds.south + (r + 0.5) * dLat;
+        const cosLat = Math.cos(lat * Math.PI / 180);
+        const cby = Math.floor(lat / binSize);
+        const yLo = Math.max(cby - searchBins, by0), yHi = Math.min(cby + searchBins, by1);
         for (let c = 0; c < cols; c++) {
             const lon = bounds.west + (c + 0.5) * dLon;
-            const cosLat = Math.cos(lat * Math.PI / 180);
-            let wSum = 0, vSum = 0, nCount = 0, nearest = Infinity;
-
+            let wSum = 0, vSum = 0, nCount = 0, nearest2 = Infinity;
             const cbx = Math.floor(lon / binSize);
-            const cby = Math.floor(lat / binSize);
-
-            for (let by = cby - searchBins; by <= cby + searchBins; by++) {
-                for (let bx = cbx - searchBins; bx <= cbx + searchBins; bx++) {
-                    const bin = bins[`${bx},${by}`];
-                    if (!bin) continue;
-                    for (let k = 0; k < bin.length; k++) {
-                        const p = pts[bin[k]];
-                        const dx = (p.lon - lon) * cosLat;
-                        const dy = p.lat - lat;
-                        const d = Math.sqrt(dx * dx + dy * dy);
-                        if (d > searchRadius) continue;
-                        if (d < nearest) nearest = d;
-                        if (d < 0.01) { // Very close — near-exact match
-                            wSum += 10000; vSum += 10000 * p.val; nCount++; continue;
+            const xLo = Math.max(cbx - searchBins, bx0), xHi = Math.min(cbx + searchBins, bx1);
+            for (let by = yLo; by <= yHi; by++) {
+                const rowBase = (by - by0) * nbx - bx0;
+                for (let bx = xLo; bx <= xHi; bx++) {
+                    const b = rowBase + bx;
+                    for (let k = start[b], kEnd = start[b + 1]; k < kEnd; k++) {
+                        const i = order[k];
+                        const dx = (px[i] - lon) * cosLat;
+                        const dy = py[i] - lat;
+                        const d2 = dx * dx + dy * dy;
+                        if (d2 > r2max) continue;
+                        if (d2 < nearest2) nearest2 = d2;
+                        if (d2 < near2) { // Very close — near-exact match
+                            wSum += 10000; vSum += 10000 * pv[i]; nCount++; continue;
                         }
-                        const w = 1 / Math.pow(d, power);
+                        const w = pow2 ? 1 / d2 : 1 / Math.pow(d2, halfPow);
                         wSum += w;
-                        vSum += w * p.val;
+                        vSum += w * pv[i];
                         nCount++;
                     }
                 }
             }
-            grid[r * cols + c] = (nCount >= minNeighbours && wSum > 0 && nearest <= maxVoid)
+            grid[r * cols + c] = (nCount >= minNeighbours && wSum > 0 && Math.sqrt(nearest2) <= maxVoid)
                 ? vSum / wSum : NaN;
         }
     }
@@ -5835,7 +6025,12 @@ function renderContourProduct(sourceId, field, interval, label) {
 
     // Update data health timestamp
     const hk = SFC_CONTOUR_FIELDS[sourceId] && SFC_CONTOUR_FIELDS[sourceId].health;
-    if (hk) updateHealth(hk);
+    if (hk) {
+        updateHealth(hk);
+        // Analysed from the loaded METARs, so it is as current as they are.
+        const mv = healthTrackers.metar && healthTrackers.metar.validAt;
+        if (mv) noteHealthValid(hk, mv);
+    }
 
     addLiveLog(`${label}: ${geojson.features.length} contour lines generated`, '#00ff88');
 }
@@ -7110,6 +7305,7 @@ function renderRecon(show) {
     });
     updateReconBadge(activeMs, otherLabel, otherMs);
     updateHealth('reconHdob');
+    if (activeMs || otherMs) noteHealthValid('reconHdob', Math.max(activeMs || 0, otherMs || 0));
     if (show) {
         const activeShort = activeStorm ? stormShortId(activeStorm) : 'the selected storm';
         if (features.length) {
@@ -9747,6 +9943,7 @@ async function fetchAQI(show) {
             if (m.getSource('airnow-aqi')) m.getSource('airnow-aqi').setData(filtered);
         });
         updateHealth('aqi');
+        if (latestHour) noteHealthValid('aqi', latestHour);
         addLiveLog(`AQI: ${filtered.features.length} monitors loaded (latest hour: ${dataHourStr})`, '#00ff88');
     } catch (e) {
         addLiveLog(`AQI ERROR: ${e.message}`, '#ff3333');
@@ -9818,11 +10015,14 @@ async function fetchFIRMS(show) {
         // Geographic filter — North America (CONUS + Alaska + Canada + Mexico + Caribbean)
         // Ensures the record limit isn't wasted on distant fires (Africa, S. America, etc.)
         const viirsGeo = encodeURIComponent('latitude > 10 AND latitude < 72 AND longitude > -180 AND longitude < -50');
-        const modisGeo = encodeURIComponent('LATITUDE > 10 AND LATITUDE < 72 AND LONGITUDE > -180 AND LONGITUDE < -50');
+        // The MODIS layer has no latitude/longitude fields: filtering on them made
+        // every MODIS query fail (an HTTP 200 carrying {error}), so the map showed
+        // VIIRS only. Filter by map envelope instead.
+        const naEnvelope = '&geometry=-180%2C10%2C-50%2C72&geometryType=esriGeometryEnvelope&inSR=4326&spatialRel=esriSpatialRelIntersects';
 
         const [viirsRes, modisRes] = await Promise.allSettled([
-            fetch(`https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/Satellite_VIIRS_Thermal_Hotspots_and_Fire_Activity/FeatureServer/0/query?where=esritimeutc+%3E+CURRENT_TIMESTAMP+-+1+AND+${viirsGeo}&outFields=*&f=geojson&outSR=4326&resultRecordCount=10000`).then(r => { if (!r.ok) throw new Error(`VIIRS HTTP ${r.status}`); return r.json(); }),
-            fetch(`https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/MODIS_Thermal_v1/FeatureServer/0/query?where=ACQ_DATE+%3E+CURRENT_TIMESTAMP+-+2+AND+${modisGeo}&outFields=*&f=geojson&outSR=4326&resultRecordCount=5000`).then(r => { if (!r.ok) throw new Error(`MODIS HTTP ${r.status}`); return r.json(); })
+            arcgisGeoJsonAll(`https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/Satellite_VIIRS_Thermal_Hotspots_and_Fire_Activity/FeatureServer/0/query?where=acq_time+%3E+CURRENT_TIMESTAMP+-+1+AND+${viirsGeo}&outFields=*&outSR=4326&orderByFields=OBJECTID&f=geojson`, 10000, 4),
+            arcgisGeoJsonAll(`https://services9.arcgis.com/RHVPKKiFTONKtxq3/arcgis/rest/services/MODIS_Thermal_v1/FeatureServer/0/query?where=ACQ_DATE+%3E+CURRENT_TIMESTAMP+-+2${naEnvelope}&outFields=*&outSR=4326&orderByFields=OBJECTID&f=geojson`, 5000, 4)
         ]);
 
         const allFeatures = [];
@@ -9840,7 +10040,11 @@ async function fetchFIRMS(show) {
                     properties: {
                         confidence: p.confidence === 'high' ? 90 : p.confidence === 'nominal' ? 50 : 20,
                         bright_ti4: p.bright_ti4 || '', frp: p.frp || '',
-                        acq_datetime: p.esritimeutc ? new Date(p.esritimeutc).toISOString() : '',
+                        // acq_time is the true UTC acquisition time (the layer's own
+                        // time field). esritimeutc runs 8 h ahead of it, which put
+                        // detections hours in the future and stretched the 24 h
+                        // window to 32 h.
+                        acq_datetime: p.acq_time ? new Date(p.acq_time).toISOString() : '',
                         satellite: satName, sensor: 'VIIRS'
                     }
                 });
@@ -9878,6 +10082,7 @@ async function fetchFIRMS(show) {
             if (m.getSource('firms-fires')) m.getSource('firms-fires').setData(fc);
         });
         updateHealth('firms');
+        noteHealthValid('firms', newestTime(allFeatures.map(f => f.properties.acq_datetime)));
         addLiveLog(`FIRMS: ${allFeatures.length} fire detections loaded (VIIRS: ${vCount} + MODIS: ${mCount})`, '#00ff88');
     } catch (e) {
         addLiveLog(`FIRMS ERROR: ${e.message}`, '#ff3333');
@@ -9886,6 +10091,7 @@ async function fetchFIRMS(show) {
 
 // ─── NWS River Gauges (NWPS API) ───
 let riverGaugeCache = null;
+let riverGaugeFileMs = null;   // newest gauge file time (idp_filedate) in the cached set
 let riverGaugeCacheTime = 0;
 const RIVER_CACHE_TTL = 15 * 60 * 1000; // 15 minutes
 
@@ -9908,9 +10114,10 @@ async function fetchRiverGauges(show, prefetch) {
             // cap: paged anyway, so a wet season cannot silently drop gauges.
             const gaugeUrl = 'https://mapservices.weather.noaa.gov/eventdriven/rest/services/water/riv_gauges/MapServer/0/query' +
                 '?where=status+NOT+IN+(%27out_of_service%27%2C%27not_defined%27%2C%27obs_not_current%27%2C%27%27)' +
-                '&outFields=gaugelid,status,waterbody,location,observed,units,latitude,longitude,state' +
+                '&outFields=gaugelid,status,waterbody,location,observed,units,latitude,longitude,state,idp_filedate' +
                 '&orderByFields=gaugelid&f=geojson';
             const data = await arcgisGeoJsonAll(gaugeUrl, 5000, 6);
+            riverGaugeFileMs = newestTime((data.features || []).map(f => (f.properties || {}).idp_filedate));
             if (data.truncated) addLiveLog(`RIVERS: gauge list still capped after ${data.pages} pages`, '#ffaa00');
 
             // Map MapServer fields to our internal format
@@ -9958,6 +10165,7 @@ async function fetchRiverGauges(show, prefetch) {
         const actionCount = gauges.filter(g => g.oc === 'action').length;
 
         updateHealth('riverGauges');
+        if (riverGaugeFileMs) noteHealthValid('riverGauges', riverGaugeFileMs);
         addLiveLog(`RIVERS: ${features.length} gauges loaded — ${flooding.length} flooding (${majorCount} major, ${modCount} mod, ${minorCount} minor, ${actionCount} action)`, '#00ff88');
     } catch (e) {
         addLiveLog(`RIVERS ERROR: ${e.message}`, '#ff3333');
@@ -10309,28 +10517,37 @@ function _nattPick(fs) {
     return out;
 }
 
+// CIMSS stamps its file "20261206_145239 UTC".
+function probSevereValidMs(v) {
+    const m = /^(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)(\d\d)/.exec(String(v || ''));
+    return m ? Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : null;
+}
 const GEOJSON_FEEDS = {
     // SIGMETs and AIRMETs — one AWC feed carries both, styled by hazard.
     airsigmet: {
         url: '/api/airsigmet', source: 'airsigmet', health: 'airSigmet', tag: 'AVIATION',
+        valid: fc => newestTime((fc.features || []).map(f => f.properties && f.properties.validTimeFrom)),
         fetching: 'Fetching SIGMETs/AIRMETs...', what: 'SIGMET/AIRMET areas', color: '#ff9e3b',
         pick: _polyOnly
     },
     // Pilot reports (turbulence, icing, sky cover) — CONUS bbox, last 3 hours.
     pireps: {
         url: '/api/pirep', source: 'pireps', health: 'pireps', tag: 'AVIATION',
+        valid: fc => newestTime((fc.features || []).map(f => f.properties && f.properties.obsTime)),
         fetching: 'Fetching pilot reports...', what: 'PIREPs', color: '#00e5ff',
         pick: fs => fs.filter(f => f.geometry && f.geometry.type === 'Point')
     },
     // CIMSS ProbSevere storm objects — newest MRMS_PROBSEVERE_*.json (~2 min).
     probsevere: {
         url: '/api/probsevere', source: 'probsevere', health: 'probSevere', tag: 'PROBSEVERE',
+        valid: fc => probSevereValidMs(fc.validTime),
         fetching: 'Fetching CIMSS storm objects...', what: 'storm objects', color: '#ff3b3b',
         pick: fs => fs.filter(f => f.geometry)
     },
     // Terminal forecasts — one dot per station, prevailing period (timeGroup 0).
     taf: {
         url: '/api/taf', source: 'taf', health: 'taf', tag: 'AVIATION',
+        valid: fc => newestTime((fc.features || []).map(f => f.properties && f.properties.issueTime)),
         fetching: 'Fetching terminal forecasts (TAF)...', what: 'TAF sites', color: '#33c27a',
         pick: fs => fs.filter(f => f.geometry && f.geometry.type === 'Point' &&
             (f.properties && (f.properties.timeGroup === 0 || f.properties.timeGroup === '0')))
@@ -10340,6 +10557,7 @@ const GEOJSON_FEEDS = {
     // snapshot present so areas never stack and the layer never comes up empty.
     gairmet: {
         url: '/api/gairmet', source: 'gairmet', health: 'gairmet', tag: 'AVIATION',
+        valid: fc => newestTime((fc.features || []).map(f => f.properties && f.properties.issueTime)),
         fetching: 'Fetching graphical AIRMETs...', what: 'G-AIRMET areas', color: '#ff9e3b',
         pick: fs => {
             const areas = _polyOnly(fs).filter(f => f.properties);
@@ -10352,6 +10570,7 @@ const GEOJSON_FEEDS = {
     // Center Weather Advisories — short-fuse CWSU aviation warnings (2h shelf life).
     cwa: {
         url: '/api/cwa', source: 'cwa', health: 'cwa', tag: 'AVIATION',
+        valid: fc => newestTime((fc.features || []).map(f => f.properties && f.properties.validTimeFrom)),
         fetching: 'Fetching Center Weather Advisories...', what: 'CWAs', color: '#ff5ac4',
         pick: _polyOnly
     },
@@ -10382,6 +10601,7 @@ async function fetchGeoJsonFeed(key, show) {
         const clean = { type: 'FeatureCollection', features: feats };
         Object.values(maps).forEach(m => { if (m.getSource(cfg.source)) m.getSource(cfg.source).setData(clean); });
         updateHealth(cfg.health, cfg.stamp ? cfg.stamp(fc) : null);
+        if (cfg.valid) noteHealthValid(cfg.health, cfg.valid(fc));
         addLiveLog(`${cfg.tag}: ${cfg.count ? cfg.count(feats) : feats.length} ${cfg.what} loaded`, '#00ff88');
     } catch (e) {
         addLiveLog(`${cfg.tag} ${key.toUpperCase()} ERROR: ${e.message}`, '#ff3333');
@@ -10412,6 +10632,7 @@ async function fetchNdbc(show) {
         const degF = v => v == null ? null : Math.round(v * 9 / 5 + 32);     // °C → °F
         const ft = v => v == null ? null : Math.round(v * 3.281 * 10) / 10;  // m → ft
         const feats = [];
+        let newestObs = null;
         text.split('\n').forEach(ln => {
             if (!ln || ln[0] === '#') return;
             const t = ln.trim().split(/\s+/);
@@ -10424,6 +10645,8 @@ async function fetchNdbc(show) {
             if (wspd == null && wvht == null && atmp == null && wtmp == null) return;  // nothing to show
             const tag = [wtmp != null ? degF(wtmp) + '°' : null,
                          wvht != null ? ft(wvht) + 'ft' : null].filter(Boolean).join(' ');
+            const obsMs = Date.UTC(+t[3], +t[4] - 1, +t[5], +t[6], +t[7]);
+            if (Number.isFinite(obsMs) && (newestObs == null || obsMs > newestObs)) newestObs = obsMs;
             feats.push({
                 type: 'Feature',
                 properties: {
@@ -10437,6 +10660,7 @@ async function fetchNdbc(show) {
         const fc = { type: 'FeatureCollection', features: feats };
         Object.values(maps).forEach(m => { if (m.getSource('ndbc')) m.getSource('ndbc').setData(fc); });
         updateHealth('ndbc');
+        if (newestObs) noteHealthValid('ndbc', newestObs);
         addLiveLog(`MARINE: ${feats.length} NDBC buoys loaded`, '#00ff88');
     } catch (e) {
         addLiveLog(`MARINE NDBC ERROR: ${e.message}`, '#ff3333');
@@ -11836,7 +12060,9 @@ function getPaneLegend(paneId) {
     };
 
     // Imagery / base fields
-    add(isLayerVisible(map, 'radar-layer'), 'NATL REFLECTIVITY', '#39ff5a', 'radar');
+    // The mosaic's own newest frame; the shared 'radar' tracker may hold a site scan.
+    const natT = _mrmsTimesCache.times[_mrmsTimesCache.times.length - 1];
+    add(isLayerVisible(map, 'radar-layer'), `NATL REFLECTIVITY${natT ? ` · ${natT.substring(11, 16)}Z` : ''}`, '#39ff5a', natT ? undefined : 'radar');
     add(isLayerVisible(map, 'site-bref-layer'), `${site} BREF 0.5°${siteTimeSuffix(site, 'sr_bref')}`, '#39ff5a');
     add(isLayerVisible(map, 'site-bvel-layer'), `${site} VELOCITY 0.5°${siteTimeSuffix(site, 'sr_bvel')}`, '#5ad1ff');
     add(isLayerVisible(map, 'site-bdhc-layer'), `${site} HYDROMETEOR CLASS${siteTimeSuffix(site, 'bdhc')}`, '#ff9a3c');
@@ -16889,6 +17115,12 @@ function applyLayout(tabId, layout, sync) {
 
     const primarySite = paneRadarSites[activePaneId] || 'DGX';
     const primaryProduct = paneRadarProducts[activePaneId] || 'sr_bref';
+    // Free WebGL contexts held by hidden tabs before creating this tab's maps.
+    if (tabId === activeTabId) {
+        tabLastShown[tabId] = Date.now();
+        const needed = paneIdsForTab(tabId).slice(0, layout).filter(id => !maps[id]).length;
+        if (needed) releaseHiddenTabMaps(needed);
+    }
 
     (grid ? grid.querySelectorAll('.pane') : []).forEach((p, idx) => {
         const id = p.getAttribute('data-pane');
@@ -17135,7 +17367,9 @@ async function _drainOverlayRestoreQueue() {
     await new Promise(r => setTimeout(r, 500));
     while (_overlayRestoreQueue.length) {
         const { paneId, recs } = _overlayRestoreQueue.shift();
-        if (!maps[paneId]) { delete pendingRestore[paneId]; continue; }
+        // Map gone: a closed tab (closeTab clears its pendingRestore itself) or a
+        // hidden tab whose maps were released; keep the setup for its rebuild.
+        if (!maps[paneId]) continue;
         const prevActive = activePaneId;
         let n = 0;
         try {
@@ -17181,6 +17415,70 @@ function capturePaneOverlays(pid) {
     return recs;
 }
 
+// A pane's product setup, in the form applyPaneRestore rebuilds from.
+function paneSnapshot(pid) {
+    const conf = {};
+    const m = maps[pid];
+    if (paneRadarSites[pid]) conf.radarSite = paneRadarSites[pid];
+    if (paneRadarProducts[pid]) conf.radarProduct = paneRadarProducts[pid];
+    if (paneGoesChannels[pid] != null) conf.goesChannel = paneGoesChannels[pid];
+    if (paneGoesSector[pid]) conf.goesSector = paneGoesSector[pid];
+    if (paneGibs[pid]) conf.gibs = paneGibs[pid];
+    if (paneL3[pid]) conf.l3 = paneL3[pid];
+    // Record whether the imagery layers are actually showing, so
+    // we only auto-restore what was visible (not merely selected),
+    // plus the pane's view and its active overlay products.
+    if (m) {
+        conf.radarVisible = ['site-bref-layer', 'site-bvel-layer', 'site-bdhc-layer',
+            'site-bdsa-layer', 'site-boha-layer'].some(l => isLayerVisible(m, l));
+        conf.satVisible = isLayerVisible(m, 'satellite-layer') && paneGoesChannels[pid] != null;
+        try {
+            const c = m.getCenter();
+            conf.view = [+c.lng.toFixed(4), +c.lat.toFixed(4), +m.getZoom().toFixed(2)];
+        } catch (_) {}
+        const overlays = capturePaneOverlays(pid);
+        if (overlays.length) conf.overlays = overlays;
+    }
+    return conf;
+}
+
+// Browsers keep about 16 WebGL contexts per page and silently kill the oldest
+// past that, which blanks a pane. Every pane is a map with its own context and
+// hidden tabs keep theirs, so two 8-pane tabs already hit the limit. Before
+// more maps are created, the least recently shown hidden tabs give theirs up;
+// their setup is parked in pendingRestore, and the panes rebuild from it
+// (same path as a page reload) when that tab is shown again.
+const MAP_CONTEXT_BUDGET = 12;
+const tabLastShown = {};   // tabId -> ms
+function releaseHiddenTabMaps(needed = 0) {
+    const live = () => Object.keys(maps).length;
+    if (live() + needed <= MAP_CONTEXT_BUDGET) return 0;
+    let released = 0;
+    const hidden = Object.keys(tabs).filter(id => id !== activeTabId)
+        .sort((a, b) => (tabLastShown[a] || 0) - (tabLastShown[b] || 0));
+    for (const tid of hidden) {
+        if (live() + needed <= MAP_CONTEXT_BUDGET) break;
+        const pids = paneIdsForTab(tid).filter(pid => maps[pid]);
+        if (!pids.length) continue;
+        pids.forEach(pid => {
+            if (!pendingRestore[pid]) {
+                const conf = paneSnapshot(pid);
+                if (Object.keys(conf).length) pendingRestore[pid] = conf;
+            }
+            try { maps[pid].remove(); } catch (_) {}
+            delete maps[pid];
+            delete cursorMarkers[pid];
+            // Live-loader state is rebuilt by the restore (conf.l3 / conf.gibs).
+            delete paneL3[pid];
+            delete paneMrmsSev[pid];
+            delete paneGibs[pid];
+            released++;
+        });
+        addLiveLog(`TABS: released ${pids.length} map${pids.length === 1 ? '' : 's'} of hidden tab "${tabs[tid].name}" (rebuilt when shown)`, '#888');
+    }
+    return released;
+}
+
 function saveTabs() {
     try {
         const data = {
@@ -17196,28 +17494,7 @@ function saveTabs() {
                     // saved setup forward instead of overwriting it with the
                     // empty live state.
                     if (pendingRestore[pid]) { acc[pid] = pendingRestore[pid]; return acc; }
-                    const conf = {};
-                    const m = maps[pid];
-                    if (paneRadarSites[pid]) conf.radarSite = paneRadarSites[pid];
-                    if (paneRadarProducts[pid]) conf.radarProduct = paneRadarProducts[pid];
-                    if (paneGoesChannels[pid] != null) conf.goesChannel = paneGoesChannels[pid];
-                    if (paneGoesSector[pid]) conf.goesSector = paneGoesSector[pid];
-                    if (paneGibs[pid]) conf.gibs = paneGibs[pid];
-                    if (paneL3[pid]) conf.l3 = paneL3[pid];
-                    // Record whether the imagery layers are actually showing, so
-                    // we only auto-restore what was visible (not merely selected),
-                    // plus the pane's view and its active overlay products.
-                    if (m) {
-                        conf.radarVisible = ['site-bref-layer', 'site-bvel-layer', 'site-bdhc-layer',
-                            'site-bdsa-layer', 'site-boha-layer'].some(l => isLayerVisible(m, l));
-                        conf.satVisible = isLayerVisible(m, 'satellite-layer') && paneGoesChannels[pid] != null;
-                        try {
-                            const c = m.getCenter();
-                            conf.view = [+c.lng.toFixed(4), +c.lat.toFixed(4), +m.getZoom().toFixed(2)];
-                        } catch (_) {}
-                        const overlays = capturePaneOverlays(pid);
-                        if (overlays.length) conf.overlays = overlays;
-                    }
+                    const conf = paneSnapshot(pid);
                     return Object.keys(conf).length ? (acc[pid] = conf, acc) : acc;
                 }, {})
             }))
@@ -17409,7 +17686,12 @@ function startAutoRefresh() {
         if (metarsActive || activeContours.length) {
             await fetchMETARs();
             // Re-generate contours from fresh METAR data
-            activeContours.forEach(([id, c]) => renderContourProduct(id, c.field, c.interval, c.label));
+            // One field at a time with a pause between, so six analyses are six
+            // short tasks (~90 ms each) the map can draw between, not one freeze.
+            for (const [id, c] of activeContours) {
+                renderContourProduct(id, c.field, c.interval, c.label);
+                await new Promise(r => setTimeout(r, 0));
+            }
             if (activeContours.length) addLiveLog('AUTO: Contour products refreshed from new METARs', '#444');
         }
 
@@ -18270,6 +18552,13 @@ function initSyncButton() {
 // date when you ship something users would notice — a "NEW" dot shows until the
 // user opens the panel (tracked in localStorage by the newest release date).
 const CHANGELOG = [
+    { date: 'Dec 6, 2026 (update 7)', items: [
+        '<b>Data Health shows how old the data is, not just when it was fetched.</b> Most rows only proved the app had reached the source, so a radar mosaic stuck on one frame still read LIVE. Each row now shows the source\'s own time: the newest radar scan and MRMS frame, the satellite image, the lightning frame, the observation time for METARs and buoys, the report time for storm reports and PIREPs, the issue time for outlooks, discussions, TAFs and ProbSevere, the gauge file time for rivers, and so on. Hover a row for its age and when it was last fetched. If a feed keeps answering but its data stops advancing, the row turns amber. A time shown with ~ is the last fetch, for sources with no time of their own.',
+        '<b>Fires: MODIS detections are back, and VIIRS times are right.</b> The MODIS query filtered on fields the layer does not have, so it failed every time and only VIIRS fires appeared (234 MODIS detections were missing today). VIIRS fires were timed with a field that runs 8 hours ahead of the real one: popups showed acquisition times in the future, and the 24-hour window actually reached back 32 hours. Both are fixed, and fires and smoke now page through large results like air quality and rivers.',
+        '<b>Up to 8 panels per tab without blank maps.</b> Browsers allow about 16 maps at once, and two 8-panel tabs reached that, at which point the browser blanked the oldest. Tabs you have not looked at recently now give their maps back and rebuild from their saved setup when you return.',
+        '<b>Surface analysis nearly twice as fast.</b> The gridding step runs in 32 ms instead of 114 ms per field with identical results, and a METAR refresh now redraws one field at a time, so six analyses no longer freeze the map for about a second.',
+        '<b>Map labels and coastlines ship with the app.</b> The fonts came from MapLibre\'s demo server, which is not meant for production use, and the coastlines and borders from a third-party file host. Both are now served from FX-Net itself, so an outage at either no longer strips the labels or the coastlines.'
+    ]},
     { date: 'Dec 6, 2026 (update 6)', items: [
         '<b>Issue times on forecast products.</b> The panel list showed when the app loaded an outlook (14:37Z), which says nothing about how current it is. It now shows when each was <b>issued</b>: SPC Day 1-3 and probabilistic outlooks, Day 4-8, fire weather, WPC excessive rainfall, and for mesoscale discussions the number active and the newest one\'s time. The drought map shows its valid date. Anything past its expiration turns amber with EXPIRED. This showed straight away that SPC\'s Day 4-8 outlook has not been reissued since 0953Z Dec 2 (SPC\'s own page says the same).',
         '<b>Air quality: every monitor again.</b> The main AirNow query had been failing on every refresh (its time filter compared a date field to a number, which the service rejects), so the map was quietly running on a backup feed capped at the newest 8,000 rows, about 2,250 sites. The query is fixed and now returns about 2,600 sites. Large map-service queries (AirNow and river gauges) now also fetch every page instead of stopping at the server\'s record limit.'
@@ -18776,6 +19065,8 @@ const USER_GUIDE = [
             <li>Panels in a tab <b>pan and zoom together</b>. The pin control in a panel’s corner unlocks that panel to hold an independent view.</li>
             <li>Each panel keeps its own imagery: different radar sites, satellite channels, QPF days, etc. per panel.</li>
             <li>The <b>list in each panel's corner</b> names every product shown with its time. Imagery shows its scan or valid time. Forecast products show when they were <b>issued</b>: SPC convective, probabilistic, Day 4–8 and fire-weather outlooks, WPC excessive rainfall, and for SPC and WPC mesoscale discussions the number active and the newest one's time. The drought map shows its valid date. A product past its expiration turns <b>amber</b> and says <b>EXPIRED</b>, which is how you can tell an outlook has not been reissued. Products without an issue time show when they were last loaded.</li>
+            <li><b>Data Health</b> (bottom of the menu) shows, for each feed, how old its <b>data</b> is: the radar scan, satellite image, lightning frame, observation, report or issue time the source publishes. Hover a row for the exact time, its age, and when the app last fetched it. A time with <b>~</b> in front is only the last fetch, for sources that publish no time of their own (NWS warnings, for instance). The status is green while the feed answers and its data keeps advancing; it turns <b>amber</b> if the feed still answers but the data has stopped moving (a radar mosaic stuck at one frame, say), and red if the feed stops answering.</li>
+            <li><b>Workspace tabs</b> can hold up to 8 panels each. The browser only allows about 16 maps at once, so when you open more than that across tabs, the tabs you have not looked at for longest give theirs back. Their setup is kept, and the panels rebuild in a few seconds when you return to that tab.</li>
         </ul>
         <h3>Radar site selection</h3>
         <p>The <b>SITE selector</b> (top right) switches the active panel between the <b>National Mosaic</b> and any single NEXRAD site. Site-specific products (velocity, dual-pol, tilts) need a site selected.</p>
@@ -21060,11 +21351,14 @@ function init() {
 
     // Initialize all health trackers
     for (const [id, config] of Object.entries(HEALTH_THRESHOLDS)) {
-        initHealthTracker(id, config.label, config.thresholdMs);
+        initHealthTracker(id, config.label, config.thresholdMs, config.maxAgeMs);
     }
 
     // Health status check every 10 seconds
     setInterval(checkHealthStatus, 10000);
+    // Imagery valid times (radar, satellite, lightning, MRMS, WPC QPF) for Data Health.
+    setInterval(() => { if (!isPlaying) refreshImageryValidTimes().catch(() => {}); }, 60 * 1000);
+    setTimeout(() => refreshImageryValidTimes().catch(() => {}), 8000);
 
     // Initialize workspace tabs (restores saved tabs or seeds the first one,
     // and creates the active tab's primary map). Replaces the old initMap('1').
