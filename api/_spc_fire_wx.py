@@ -86,6 +86,9 @@ def kmz_to_geojson(day):
     root = ET.fromstring(kml_bytes)
 
     valid = _valid_from_kmlname(kml_name)
+    # The KML's ExtendedData carries the issue time (ISSUE_ISO) on each area.
+    m = re.search(rb'<SimpleData name="ISSUE_ISO">([^<]+)</SimpleData>', kml_bytes)
+    issued = m.group(1).decode().strip() if m else None
     features = []
     for pm in root.iter():
         if _local(pm.tag) != 'Placemark':
@@ -129,7 +132,7 @@ def kmz_to_geojson(day):
                     'geometry': {'type': 'Polygon', 'coordinates': rings},
                 })
 
-    return {'type': 'FeatureCollection', 'valid': valid, 'features': features}
+    return {'type': 'FeatureCollection', 'valid': valid, 'issued': issued, 'features': features}
 
 
 class handler(BaseHTTPRequestHandler):

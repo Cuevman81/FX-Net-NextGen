@@ -43,6 +43,7 @@ def kmz_to_geojson(day):
     req = urllib.request.Request(url, headers={'User-Agent': 'FXNet-Proxy/1.0'})
     with urllib.request.urlopen(req, timeout=20) as r:
         raw = r.read()
+        last_mod = r.headers.get('Last-Modified', '')
 
     zf = zipfile.ZipFile(io.BytesIO(raw))
     kml_name = next((n for n in zf.namelist() if n.lower().endswith('.kml')), 'doc.kml')
@@ -107,7 +108,16 @@ def kmz_to_geojson(day):
                     'geometry': {'type': 'Polygon', 'coordinates': rings},
                 })
 
-    return {'type': 'FeatureCollection', 'features': features}
+    # The ERO KML carries no issue time. WPC writes the file when it issues the
+    # outlook (Day 1 at 08:31Z on 2026-12-06 for the 0830Z issuance), so its
+    # Last-Modified stamp stands in for it.
+    issued = None
+    try:
+        import email.utils
+        issued = email.utils.parsedate_to_datetime(last_mod).strftime('%Y-%m-%dT%H:%M:%SZ') if last_mod else None
+    except Exception:
+        pass
+    return {'type': 'FeatureCollection', 'features': features, 'issued': issued}
 
 
 class handler(BaseHTTPRequestHandler):

@@ -43,8 +43,9 @@ def _slim(coords, nd=_PRECISION):
     return out
 
 
-def slim_usdm(raw):
-    """28 MB of raw USDM GeoJSON -> ~5 MB carrying the same drawn shape."""
+def slim_usdm(raw, valid=None):
+    """28 MB of raw USDM GeoJSON -> ~2.7 MB carrying the same drawn shape.
+    `valid` is the map's valid date (the Tuesday the file is named for)."""
     source = json.loads(raw)
     features = []
     for feature in source.get('features', []):
@@ -60,7 +61,7 @@ def slim_usdm(raw):
             },
         })
     return json.dumps(
-        {'type': 'FeatureCollection', 'features': features},
+        {'type': 'FeatureCollection', 'valid': valid, 'features': features},
         separators=(',', ':'),
     ).encode()
 
@@ -78,8 +79,9 @@ def _fetch_usdm():
             return response.read()
 
     for weeks in range(4):
+        day = tuesday - datetime.timedelta(days=7 * weeks)
         try:
-            return get(tuesday - datetime.timedelta(days=7 * weeks))
+            return get(day), day.isoformat()
         except urllib.error.HTTPError as err:
             if err.code != 404 or weeks == 3:
                 raise
@@ -98,7 +100,8 @@ class handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         try:
-            body = slim_usdm(_fetch_usdm())
+            raw, valid = _fetch_usdm()
+            body = slim_usdm(raw, valid)
 
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')

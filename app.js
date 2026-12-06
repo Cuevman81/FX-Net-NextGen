@@ -1163,6 +1163,43 @@ function updateHealth(id, ts) {
 // from the source (vs. radar/satellite, which carry a published imagery valid
 // time). Reads the data-health tracker's lastUpdate so the legend never runs
 // ahead of the data actually loaded.
+// Issuance times of forecast products, keyed per product (spcD1, spcProb1-torn,
+// wpcEro2, spcFire3…). The pane list showed when the app FETCHED an outlook,
+// which says nothing about how current it is; a forecaster needs when it was
+// issued and whether it has expired.
+const productIssued = {};   // key -> { issued: ms, expire: ms|null, word }
+function noteIssued(key, issued, expire, word = 'ISSUED') {
+    const i = typeof issued === 'number' ? issued : Date.parse(issued || '');
+    const e = typeof expire === 'number' ? expire : Date.parse(expire || '');
+    if (Number.isFinite(i)) productIssued[key] = { issued: i, expire: Number.isFinite(e) ? e : null, word };
+    else delete productIssued[key];
+}
+// SPC GeoJSON: every feature carries ISSUE_ISO/EXPIRE_ISO; the file's issue
+// time is the newest one.
+function noteSpcIssued(key, fc) {
+    let best = null;
+    ((fc && fc.features) || []).forEach(f => {
+        const p = f.properties || {};
+        if (p.ISSUE_ISO && (!best || Date.parse(p.ISSUE_ISO) > Date.parse(best.ISSUE_ISO))) best = p;
+    });
+    noteIssued(key, best && best.ISSUE_ISO, best && best.EXPIRE_ISO);
+}
+// " · ISSUED 1258Z 12/06", or "… · EXPIRED" when past its valid period.
+function issuedSuffix(key) {
+    const t = productIssued[key];
+    if (!t) return null;
+    const d = new Date(t.issued);
+    const hhmm = `${String(d.getUTCHours()).padStart(2, '0')}${String(d.getUTCMinutes()).padStart(2, '0')}Z`;
+    const md = `${d.getUTCMonth() + 1}/${String(d.getUTCDate()).padStart(2, '0')}`;
+    // A date-only product (the drought map's valid Tuesday) shows no clock time.
+    const when = t.word === 'VALID' ? md : `${hhmm} ${md}`;
+    return ` · ${t.word} ${when}${t.expire && Date.now() > t.expire ? ' · EXPIRED' : ''}`;
+}
+function issuedExpired(key) {
+    const t = productIssued[key];
+    return !!(t && t.expire && Date.now() > t.expire);
+}
+
 function healthTimeSuffix(id) {
     const t = healthTrackers[id];
     if (!t || !t.lastUpdate) return '';
@@ -4900,6 +4937,7 @@ async function fetchSPCOutlook(day, show, prefetch) {
         const res = await fetch(`https://www.spc.noaa.gov/products/outlook/day${day}otlk_cat.nolyr.geojson`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
+        noteSpcIssued(`spcD${day}`, data);
 
         Object.values(maps).forEach(m => {
             if (m.getSource(`spc-day${day}`)) m.getSource(`spc-day${day}`).setData(data);
@@ -4924,6 +4962,7 @@ async function fetchSPCD48(show) {
                 const r = await fetch(`https://www.spc.noaa.gov/products/exper/day4-8/day${d}prob.nolyr.geojson`);
                 if (!r.ok) return [];
                 const j = await r.json();
+                if (d === 4) noteSpcIssued('spcD48', j);   // all five days share one issuance
                 return (j.features || [])
                     .filter(f => f.geometry && f.properties && Number(f.properties.DN) > 0)
                     .map(f => { f.properties.dayTag = `D${d}`; f.properties.day = d; return f; });
@@ -4954,6 +4993,7 @@ async function fetchSPCProb(day, hazard, show, prefetch) {
         const res = await fetch(`https://www.spc.noaa.gov/products/outlook/day${day}otlk_${hazard}.nolyr.geojson`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
+        noteSpcIssued(`spcProb${day}-${hazard}`, data);
 
         // The significant-severe area ("CIG"/"SIGN", black stroke) ships inside
         // this same file; the layers split it out by stroke color (see setup).
@@ -4984,6 +5024,7 @@ async function fetchERO(day, show, prefetch) {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         if (data.error) throw new Error(data.error);
+        noteIssued(`wpcEro${day}`, data.issued);
 
         Object.values(maps).forEach(m => {
             if (m.getSource(`wpc-ero-day${day}`)) m.getSource(`wpc-ero-day${day}`).setData(data);
@@ -5010,6 +5051,7 @@ async function fetchSPCFireWx(day, show, prefetch) {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         if (data.error) throw new Error(data.error);
+        noteIssued(`spcFire${day}`, data.issued);
 
         spcFireWxData[day] = data;
         Object.values(maps).forEach(m => {
@@ -5089,6 +5131,8 @@ async function fetchMesoscaleDiscussions(show, prefetch) {
 
         // Filter out 'NoArea' placeholder features
         const realFeatures = (data.features || []).filter(f => f.properties?.name !== 'NoArea');
+        const newestMd = Math.max(0, ...realFeatures.map(f => Number(f.properties?.idp_filedate) || 0));
+        noteIssued('spcMd', newestMd || null, null, `${realFeatures.length} ACTIVE · NEWEST`);
         const filteredData = { ...data, features: realFeatures };
 
         Object.values(maps).forEach(m => {
@@ -5120,6 +5164,12 @@ async function fetchMPDs(show, prefetch) {
         const data = await res.json();
         if (data.error) throw new Error(data.error);
 
+        // MPD issue times are YYYYMMDDHHMM (UTC); label with the newest one.
+        const mpdMs = (data.features || []).map(f => {
+            const t = String((f.properties || {}).issue || '');
+            return /^\d{12}$/.test(t) ? Date.UTC(+t.slice(0, 4), +t.slice(4, 6) - 1, +t.slice(6, 8), +t.slice(8, 10), +t.slice(10, 12)) : 0;
+        });
+        noteIssued('wpcMpd', Math.max(0, ...mpdMs) || null, null, `${(data.features || []).length} ACTIVE · NEWEST`);
         Object.values(maps).forEach(m => {
             if (m.getSource('wpc-mpd')) m.getSource('wpc-mpd').setData(data);
         });
@@ -9559,6 +9609,7 @@ async function fetchDroughtMonitor(show) {
 
         const geojson = data.type === 'FeatureCollection' ? data : { type: 'FeatureCollection', features: data.features || [] };
 
+        noteIssued('drought', data.valid ? `${data.valid}T12:00:00Z` : null, null, 'VALID');
         geojson.features.forEach(f => {
             const dm = f.properties.DM ?? f.properties.dm;
             if (dm != null) f.properties.dm = parseInt(dm);
@@ -9579,6 +9630,33 @@ async function fetchDroughtMonitor(show) {
 // SECTION 9: AQI MONITORS
 // ═══════════════════════════════════════════════════════════════════════════════
 
+// ─── ArcGIS paging ───
+// A query stops at the layer's maxRecordCount (or our resultRecordCount) and
+// says so only with exceededTransferLimit; nothing checked it, so a big result
+// was silently cut. Follow resultOffset pages until the server says it is done.
+// The URL needs an orderByFields so pages do not overlap, and must not carry
+// its own resultOffset/resultRecordCount.
+function arcgisSqlTime(ms) {
+    // Date fields compare against TIMESTAMP 'YYYY-MM-DD HH:MM:SS' (UTC). A bare
+    // epoch number is rejected with an error the server sends as HTTP 200.
+    return `TIMESTAMP '${new Date(ms).toISOString().slice(0, 19).replace('T', ' ')}'`;
+}
+async function arcgisGeoJsonAll(url, pageSize = 4000, maxPages = 10) {
+    const features = [];
+    let pages = 0, more = true;
+    while (more && pages < maxPages) {
+        const res = await fetch(`${url}&resultOffset=${pages * pageSize}&resultRecordCount=${pageSize}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const j = await res.json();
+        if (j.error) throw new Error(`ArcGIS: ${(j.error.message || (j.error.details || [])[0] || 'query failed').slice(0, 80)}`);
+        const got = j.features || [];
+        features.push(...got);
+        pages++;
+        more = !!(j.exceededTransferLimit || (j.properties && j.properties.exceededTransferLimit)) && got.length > 0;
+    }
+    return { type: 'FeatureCollection', features, pages, truncated: more };
+}
+
 async function fetchAQI(show) {
     if (!show) {
         updateSidebarToActivePane();
@@ -9587,23 +9665,28 @@ async function fetchAQI(show) {
 
     addLiveLog('AQI: Fetching AirNow monitor data...', '#00e5ff');
     try {
-        // Time filter: only fetch data from the last 2 hours to ensure we get the latest reporting cycle
-        // AirNow updates hourly; ValidTime is in epoch ms
+        // Last 2 hours, to get the latest reporting cycle (AirNow updates hourly).
+        // ValidTime is a Date field: an epoch number here made every request
+        // fail, and the app had been running on the truncated mirror below.
         const twoHoursAgo = Date.now() - 2 * 60 * 60 * 1000;
-        const timeFilter = encodeURIComponent(`CountryCode='US' AND ValidTime >= ${twoHoursAgo}`);
+        const timeFilter = encodeURIComponent(`CountryCode='US' AND ValidTime >= ${arcgisSqlTime(twoHoursAgo)}`);
 
-        let res = await fetch(`https://services.arcgis.com/cJ9YHowT8TU7DUyn/arcgis/rest/services/Air_Now_Monitor_Data_Public/FeatureServer/0/query?where=${timeFilter}&orderByFields=ValidTime+DESC&outFields=*&f=geojson&outSR=4326&resultRecordCount=8000`);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        let data = await res.json();
-
-        // If primary service returns 0 features (backend maintenance/clearing), failover to active mirror
-        if (!data || !data.features || data.features.length === 0) {
-            addLiveLog('AQI: Primary table empty, failing over to secondary AirNow mirror...', '#ffaa00');
-            res = await fetch('https://services.arcgis.com/cJ9YHowT8TU7DUyn/arcgis/rest/services/Air_Now_Monitors_Ozone_and_PM/FeatureServer/0/query?where=1%3D1&orderByFields=ValidTime+DESC&outFields=*&f=geojson&outSR=4326&resultRecordCount=8000');
-            if (res.ok) {
-                data = await res.json();
-            }
+        const AIRNOW = 'https://services.arcgis.com/cJ9YHowT8TU7DUyn/arcgis/rest/services';
+        let data = null;
+        try {
+            data = await arcgisGeoJsonAll(`${AIRNOW}/Air_Now_Monitor_Data_Public/FeatureServer/0/query?where=${timeFilter}&orderByFields=ValidTime+DESC,OBJECTID&outFields=*&f=geojson&outSR=4326`);
+        } catch (e) {
+            addLiveLog(`AQI: primary AirNow table failed (${esc(e.message)})`, '#ffaa00');
         }
+
+        // Primary empty (backend maintenance/clearing) or failed: use the mirror,
+        // limited to the same 2 hours so paging covers every site.
+        if (!data || !data.features.length) {
+            addLiveLog('AQI: failing over to the secondary AirNow mirror...', '#ffaa00');
+            const mirrorWhere = encodeURIComponent(`ValidTime >= ${arcgisSqlTime(twoHoursAgo)}`);
+            data = await arcgisGeoJsonAll(`${AIRNOW}/Air_Now_Monitors_Ozone_and_PM/FeatureServer/0/query?where=${mirrorWhere}&orderByFields=ValidTime+DESC,OBJECTID&outFields=*&f=geojson&outSR=4326`);
+        }
+        if (data.truncated) addLiveLog(`AQI: result still capped after ${data.pages} pages`, '#ffaa00');
 
         // Determine the most recent ValidTime in the dataset (latest reporting hour)
         let latestHour = 0;
@@ -9821,13 +9904,14 @@ async function fetchRiverGauges(show, prefetch) {
         } else {
             // Use NOAA EventDriven MapServer — fast (2-3s), has CORS, pre-filtered GeoJSON
             // This replaces the slow NWPS API (60s+) and eliminates need for Vercel proxy
+            // 7,242 in-service gauges on 2026-12-06 against a 10,000-record
+            // cap: paged anyway, so a wet season cannot silently drop gauges.
             const gaugeUrl = 'https://mapservices.weather.noaa.gov/eventdriven/rest/services/water/riv_gauges/MapServer/0/query' +
                 '?where=status+NOT+IN+(%27out_of_service%27%2C%27not_defined%27%2C%27obs_not_current%27%2C%27%27)' +
                 '&outFields=gaugelid,status,waterbody,location,observed,units,latitude,longitude,state' +
-                '&f=geojson&resultRecordCount=10000';
-            const res = await fetch(gaugeUrl);
-            if (!res.ok) throw new Error(`MapServer HTTP ${res.status}`);
-            const data = await res.json();
+                '&orderByFields=gaugelid&f=geojson';
+            const data = await arcgisGeoJsonAll(gaugeUrl, 5000, 6);
+            if (data.truncated) addLiveLog(`RIVERS: gauge list still capped after ${data.pages} pages`, '#ffaa00');
 
             // Map MapServer fields to our internal format
             gauges = (data.features || []).map(f => {
@@ -11742,9 +11826,13 @@ function getPaneLegend(paneId) {
     const site = (paneRadarSites[paneId] || '').toUpperCase();
     const ch = paneGoesChannels[paneId];
     const rows = [];
-    // healthId (optional) appends the product's last-refresh time to the label.
-    const add = (cond, label, color, healthId) => {
-        if (cond) rows.push({ label: label + (healthId ? healthTimeSuffix(healthId) : ''), color });
+    // healthId (optional) appends the product's last-refresh time to the label;
+    // issueKey (optional) shows its issuance time instead, amber once expired.
+    const add = (cond, label, color, healthId, issueKey) => {
+        if (!cond) return;
+        const iss = issueKey ? issuedSuffix(issueKey) : null;
+        rows.push({ label: label + (iss || (healthId ? healthTimeSuffix(healthId) : '')),
+            color: iss && issuedExpired(issueKey) ? '#ffb300' : color });
     };
 
     // Imagery / base fields
@@ -11792,22 +11880,22 @@ function getPaneLegend(paneId) {
         rows.push({ label: `MRMS ${mm.name || paneMrmsSev[paneId].product}${mm.time ? ` · ${String(mm.time).substring(11, 16)}Z` : ''}`, color: '#ff5ad1' });
     }
     // Hazards
-    add(isLayerVisible(map, 'spc-day1-fill'), 'SPC DAY 1 OUTLOOK', '#ff4d4d', 'spcOutlook');
-    add(isLayerVisible(map, 'spc-day2-fill'), 'SPC DAY 2 OUTLOOK', '#ff4d4d', 'spcOutlook');
-    add(isLayerVisible(map, 'spc-day3-fill'), 'SPC DAY 3 OUTLOOK', '#ff4d4d', 'spcOutlook');
+    add(isLayerVisible(map, 'spc-day1-fill'), 'SPC DAY 1 OUTLOOK', '#ff4d4d', 'spcOutlook', 'spcD1');
+    add(isLayerVisible(map, 'spc-day2-fill'), 'SPC DAY 2 OUTLOOK', '#ff4d4d', 'spcOutlook', 'spcD2');
+    add(isLayerVisible(map, 'spc-day3-fill'), 'SPC DAY 3 OUTLOOK', '#ff4d4d', 'spcOutlook', 'spcD3');
     [1, 2].forEach(day => {
         ['torn', 'wind', 'hail'].forEach(hz => {
             add(isLayerVisible(map, `spc-prob-${day}-${hz}-fill`),
-                `SPC D${day} ${SPC_HAZARD_NAMES[hz].toUpperCase()} PROB`, '#ff884d', 'spcOutlook');
+                `SPC D${day} ${SPC_HAZARD_NAMES[hz].toUpperCase()} PROB`, '#ff884d', 'spcOutlook', `spcProb${day}-${hz}`);
         });
     });
-    add(isLayerVisible(map, 'wpc-ero-day1-fill'), 'WPC ERO DAY 1', '#39ff5a', 'wpcEro');
-    add(isLayerVisible(map, 'wpc-ero-day2-fill'), 'WPC ERO DAY 2', '#39ff5a', 'wpcEro');
-    add(isLayerVisible(map, 'wpc-ero-day3-fill'), 'WPC ERO DAY 3', '#39ff5a', 'wpcEro');
-    add(isLayerVisible(map, 'spc-md-fill'), 'SPC MESO DISCUSSIONS', '#ff6a00', 'spcMd');
-    add(isLayerVisible(map, 'wpc-mpd-fill'), 'WPC MESO PRECIP DISC', '#33c27a', 'wpcMpd');
+    add(isLayerVisible(map, 'wpc-ero-day1-fill'), 'WPC ERO DAY 1', '#39ff5a', 'wpcEro', 'wpcEro1');
+    add(isLayerVisible(map, 'wpc-ero-day2-fill'), 'WPC ERO DAY 2', '#39ff5a', 'wpcEro', 'wpcEro2');
+    add(isLayerVisible(map, 'wpc-ero-day3-fill'), 'WPC ERO DAY 3', '#39ff5a', 'wpcEro', 'wpcEro3');
+    add(isLayerVisible(map, 'spc-md-fill'), 'SPC MESO DISCUSSIONS', '#ff6a00', 'spcMd', 'spcMd');
+    add(isLayerVisible(map, 'wpc-mpd-fill'), 'WPC MESO PRECIP DISC', '#33c27a', 'wpcMpd', 'wpcMpd');
     add(isLayerVisible(map, 'spc-lsr-icons'), 'LOCAL STORM REPORTS', '#ff8c00', 'spcLsr');
-    add(isLayerVisible(map, 'spc-d48-fill'), 'SPC DAY 4-8 OUTLOOK', '#b87aff', 'spcOutlook');
+    add(isLayerVisible(map, 'spc-d48-fill'), 'SPC DAY 4-8 OUTLOOK', '#b87aff', 'spcOutlook', 'spcD48');
     add(isLayerVisible(map, 'probsevere-fill'), 'PROBSEVERE (CIMSS)', '#ff9900', 'probSevere');
     add(isLayerVisible(map, 'natt-cell'), 'STORM ATTRIBUTES (SCIT)', '#ff9e3b', 'nexradAttr');
     add(isLayerVisible(map, 'storm-attr-cell'), `${site} STORM TRACKS (STI)`, '#ff2bd0');
@@ -11836,12 +11924,12 @@ function getPaneLegend(paneId) {
     // Climate / environment
     add(isLayerVisible(map, 'cpc-temp-layer'), 'CPC TEMP OUTLOOK', '#ff8c69', 'cpcTemp');
     add(isLayerVisible(map, 'cpc-precip-layer'), 'CPC PRECIP OUTLOOK', '#69b3ff', 'cpcPrecip');
-    add(isLayerVisible(map, 'drought-fill'), 'US DROUGHT MONITOR', '#d2a679', 'drought');
+    add(isLayerVisible(map, 'drought-fill'), 'US DROUGHT MONITOR', '#d2a679', 'drought', 'drought');
     add(isLayerVisible(map, 'cpc-drought-layer'), 'CPC DROUGHT OUTLOOK', '#4488ff');
     add(isLayerVisible(map, 'firms-fires-layer'), 'ACTIVE FIRES', '#ff4500', 'firms');
     add(isLayerVisible(map, 'hms-smoke-fill'), 'HMS SMOKE', '#aaaaaa', 'hms');
     [1, 2, 3, 4, 5, 6, 7, 8].forEach(d => {
-        add(isLayerVisible(map, `spc-firewx-day${d}-fill`), `SPC D${d} FIRE WX`, '#ff7f00', 'spcFireWx');
+        add(isLayerVisible(map, `spc-firewx-day${d}-fill`), `SPC D${d} FIRE WX`, '#ff7f00', 'spcFireWx', `spcFire${d}`);
     });
     add(isLayerVisible(map, 'airnow-aqi-layer'), 'AIR QUALITY (AQI)', '#39ff5a', 'aqi');
     add(isLayerVisible(map, 'river-gauges-layer'), 'RIVER GAUGES', '#5ad1ff', 'riverGauges');
@@ -18182,6 +18270,10 @@ function initSyncButton() {
 // date when you ship something users would notice — a "NEW" dot shows until the
 // user opens the panel (tracked in localStorage by the newest release date).
 const CHANGELOG = [
+    { date: 'Dec 6, 2026 (update 6)', items: [
+        '<b>Issue times on forecast products.</b> The panel list showed when the app loaded an outlook (14:37Z), which says nothing about how current it is. It now shows when each was <b>issued</b>: SPC Day 1-3 and probabilistic outlooks, Day 4-8, fire weather, WPC excessive rainfall, and for mesoscale discussions the number active and the newest one\'s time. The drought map shows its valid date. Anything past its expiration turns amber with EXPIRED. This showed straight away that SPC\'s Day 4-8 outlook has not been reissued since 0953Z Dec 2 (SPC\'s own page says the same).',
+        '<b>Air quality: every monitor again.</b> The main AirNow query had been failing on every refresh (its time filter compared a date field to a number, which the service rejects), so the map was quietly running on a backup feed capped at the newest 8,000 rows, about 2,250 sites. The query is fixed and now returns about 2,600 sites. Large map-service queries (AirNow and river gauges) now also fetch every page instead of stopping at the server\'s record limit.'
+    ]},
     { date: 'Dec 6, 2026 (update 5)', items: [
         '<b>Warnings keep working in a background tab.</b> Every timer paused while the browser tab was hidden, the warning watchdog included, so a tornado warning issued while you were in another tab only appeared when you came back. Warnings and watches now keep polling. On busy days the watchdog could also re-announce still-active warnings as NEW every 15 seconds (it trimmed its memory by count); it now forgets only alerts that have left the feed, and expired or cancelled warnings drop out of the list.',
         '<b>CC is in the right place.</b> Level III and Level II overlays were drawn about 4.5 km too far north near the radar at Jackson\'s 300 km range (more at longer range), so a debris signature sat north of the velocity couplet. They now line up with the site radar, and a dropped radial no longer shifts the rest of the sweep.',
@@ -18683,6 +18775,7 @@ const USER_GUIDE = [
             <li>One panel is always the <b>active panel</b>, marked with a cyan border. Sidebar clicks, the SITE selector, and the analysis tools apply to the active panel only — click any panel to make it active.</li>
             <li>Panels in a tab <b>pan and zoom together</b>. The pin control in a panel’s corner unlocks that panel to hold an independent view.</li>
             <li>Each panel keeps its own imagery: different radar sites, satellite channels, QPF days, etc. per panel.</li>
+            <li>The <b>list in each panel's corner</b> names every product shown with its time. Imagery shows its scan or valid time. Forecast products show when they were <b>issued</b>: SPC convective, probabilistic, Day 4–8 and fire-weather outlooks, WPC excessive rainfall, and for SPC and WPC mesoscale discussions the number active and the newest one's time. The drought map shows its valid date. A product past its expiration turns <b>amber</b> and says <b>EXPIRED</b>, which is how you can tell an outlook has not been reissued. Products without an issue time show when they were last loaded.</li>
         </ul>
         <h3>Radar site selection</h3>
         <p>The <b>SITE selector</b> (top right) switches the active panel between the <b>National Mosaic</b> and any single NEXRAD site. Site-specific products (velocity, dual-pol, tilts) need a site selected.</p>

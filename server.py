@@ -140,35 +140,12 @@ class CustomHandler(http.server.SimpleHTTPRequestHandler):
                 self._send_json({'type': 'FeatureCollection', 'features': [], 'error': str(e)}, 502)
 
         elif path == '/api/drought-monitor':
+            # Same fetch (three-week walk-back) and reshaping as the deployed
+            # function, so local and prod cannot drift apart.
             try:
-                import datetime
-                today = datetime.date.today()
-                days_since_tues = (today.weekday() - 1) % 7
-                last_tuesday = today - datetime.timedelta(days=days_since_tues)
-                date_str = last_tuesday.strftime('%Y%m%d')
-                url = f'https://droughtmonitor.unl.edu/data/json/usdm_{date_str}.json'
-
-                req = urllib.request.Request(url)
-                req.add_header('User-Agent', 'FXNet-LocalProxy/1.0')
-                try:
-                    with safe_urlopen(req, timeout=15) as response:
-                        data = response.read()
-                except urllib.error.HTTPError as he:
-                    if he.code == 404:
-                        # Fallback to the previous week's Tuesday if this week's Tuesday has not been published yet
-                        prev_tuesday = last_tuesday - datetime.timedelta(days=7)
-                        date_str = prev_tuesday.strftime('%Y%m%d')
-                        url = f'https://droughtmonitor.unl.edu/data/json/usdm_{date_str}.json'
-                        req = urllib.request.Request(url)
-                        req.add_header('User-Agent', 'FXNet-LocalProxy/1.0')
-                        with safe_urlopen(req, timeout=15) as response:
-                            data = response.read()
-                    else:
-                        raise he
-                # Reshape exactly as the deployed function does, so local and
-                # prod serve the same ~5 MB payload rather than the raw 28 MB.
                 dm_mod = load_api('_drought_monitor.py', 'drought_monitor')
-                self._send(200, 'application/json', dm_mod.slim_usdm(data))
+                raw, valid = dm_mod._fetch_usdm()
+                self._send(200, 'application/json', dm_mod.slim_usdm(raw, valid))
             except Exception as e:
                 self._send_json({'error': str(e)}, 500)
 
