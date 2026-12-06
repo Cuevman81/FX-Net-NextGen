@@ -964,6 +964,23 @@ function siteRadarUrl(site, product) {
     return siteRadarUrlBase(site, product) + (scan ? `&time=${scan}` : '');
 }
 
+// Loop frames from the scans the radar really took (newest last): the newest
+// scan in each fixed `stepMin` slot of the clock, at most `maxFrames`. Slots are
+// anchored to the clock, not to the newest scan, so when a new scan arrives only
+// the last frame changes and every older frame comes back from the cache.
+function pickScanFrames(list, nowMs, durationMin, stepMin, maxFrames) {
+    const t = (list || []).map(x => Date.parse(x)).filter(Number.isFinite).sort((a, b) => a - b);
+    const cut = nowMs - durationMin * 60000;
+    let gap = Math.max(1, stepMin) * 60000;
+    for (;;) {
+        const slot = new Map();
+        t.forEach(ms => { if (ms >= cut) slot.set(Math.floor(ms / gap), ms); });
+        const picked = [...slot.values()];
+        if (picked.length <= maxFrames) return picked.map(ms => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z'));
+        gap += 60000;
+    }
+}
+
 function siteRadarAnimUrl(site, product, isoTimeStr) {
     return siteRadarUrlBase(site, product) + `&time=${isoTimeStr}`;
 }
@@ -984,8 +1001,11 @@ function repointSiteRadar(site) {
 // Latest volume-scan time per site+product, read from the SAME source that
 // renders the tiles (NCEP opengeo WMS GetCapabilities exposes a per-layer
 // <Dimension name="time" default="…">). Cached + throttled; CORS is '*'.
-const siteRadarTimes = {};            // { SITE: { sr_bref:'ISO', sr_bvel:'ISO', …, _ts:ms } }
-const SITE_TIME_TTL = 60 * 1000;
+const siteRadarTimes = {};            // { SITE: { sr_bref:'ISO', sr_bvel:'ISO', …, _list:{prod:[ISO…]}, _ts:ms } }
+// NCEP posts a scan ~1.3 min after the radar takes it (measured 2026-12-06,
+// identical to Level III on NODD), so the check interval is most of the lag we
+// add. GetCapabilities is 16 KB / 0.3 s, so a 20 s check is cheap.
+const SITE_TIME_TTL = 15 * 1000;
 function siteWorkspace(site) {
     const s = site.toLowerCase();
     if (s === 'jua' || s === 'sju') return 'tjua';
@@ -1001,18 +1021,23 @@ async function fetchSiteRadarTimes(site, force = false) {
     try {
         const res = await fetch(`https://opengeo.ncep.noaa.gov/geoserver/${ws}/ows?service=wms&version=1.3.0&request=GetCapabilities`);
         const xml = await res.text();
-        const times = { _ts: Date.now() };
+        const times = { _ts: Date.now(), _list: {} };
         const re = new RegExp('<Name>' + ws + '_([a-z0-9_]+)</Name>');
         xml.split('<Layer').forEach(chunk => {
             const nm = chunk.match(re);
             const tm = chunk.match(/<Dimension name="time"[^>]*default="([^"]+)"/);
             if (nm && tm) times[nm[1]] = tm[1];
+            // Every scan NCEP holds (~2 h), SAILS low-level rescans included.
+            const all = chunk.match(/<Dimension name="time"[^>]*>([^<]+)</);
+            if (nm && all) times._list[nm[1]] = all[1].split(',').map(t => t.trim()).filter(Boolean).sort();
         });
-        const prevBref = siteRadarTimes[key] && siteRadarTimes[key].sr_bref;
+        const prev = siteRadarTimes[key] || {};
         siteRadarTimes[key] = times;
         // Pin the (possibly new) scan onto the live tiles so every zoom level
-        // shows one consistent scan. Repoint on first read or when it advanced.
-        if (force || prevBref !== times.sr_bref) repointSiteRadar(site);
+        // shows one consistent scan. Repoint when any product advanced: velocity
+        // and the precip products do not always step with reflectivity.
+        const moved = Object.keys(times).some(k => !k.startsWith('_') && times[k] !== prev[k]);
+        if (force || moved) repointSiteRadar(site);
         if (!isPlaying) refreshTimestampLabel();
     } catch (e) { /* keep stale/none — label just omits the time */ }
 }
@@ -11058,9 +11083,18 @@ async function startAnimation() {
                 }
             }
         } else {
-            // Site-Specific NEXRAD Radar Animation — per-pane URLs built during layer creation
+            // Site-Specific NEXRAD Radar Animation — per-pane URLs built during layer creation.
+            // Frames are the active site's real scans when NCEP's list is known.
+            const loopSite = paneRadarSites[activePaneId];
+            const loopProd = paneRadarProducts[activePaneId] || 'sr_bref';
+            if (loopSite && !loopSite.includes('nexrad')) await fetchSiteRadarTimes(loopSite, true);
+            if (!isPlaying) return;   // stopped while the scan list loaded
+            const scanList = loopSite && siteRadarTimes[loopSite.toUpperCase()] && siteRadarTimes[loopSite.toUpperCase()]._list;
+            const scans = pickScanFrames(scanList && scanList[loopProd], now.getTime(), durationMin, stepMin, 30);
+            scans.forEach(isoStr => radFrames.push({ isoStr, tileUrl: null, time: new Date(isoStr), label: `RAD ${isoStr.substring(11, 16)}Z` }));
+            if (scans.length) addLiveLog(`LOOP: ${scans.length} real ${loopSite.toUpperCase()} scans, newest ${scans[scans.length - 1].substring(11, 16)}Z`, '#33c27a');
             let radStep = Math.max(stepMin, 5);
-            let count = Math.floor(durationMin / radStep);
+            let count = scans.length ? 0 : Math.floor(durationMin / radStep);
             if (count > 24) { radStep = Math.ceil(durationMin / 24 / 5) * 5; count = Math.floor(durationMin / radStep); }
             for (let i = 0; i < count; i++) {
                 const d = new Date(now.getTime() - (count - 1 - i) * radStep * 60000);
@@ -11114,6 +11148,7 @@ async function startAnimation() {
         masterFrames = longest.map(f => ({ time: new Date(f.time), label: f.label }));
     }
     const totalFrames = masterFrames.length;
+    armLoopLive(radFrames, showL3);
 
     const masterTimes = masterFrames.map(f => +f.time);
     animSatIndex = buildTimeIndex(masterTimes, satFrames.map(f => +f.time));
@@ -11502,7 +11537,48 @@ function stepNextFrame() {
     renderCurrentFrame();
 }
 
+// ─── Live loops ───
+// A loop used to freeze at the moment Play was pressed: every refresh skips while
+// looping. Now, every 30 s, the loop's radar is checked for a newer scan, and
+// the loop is rebuilt to end on it. Older frames come back from the cache.
+let loopLive = null;          // { site, product, newest } or { mrms: true, newest }
+let loopLiveBusy = false;
+function armLoopLive(radFrames, showL3) {
+    loopLive = null;
+    const pid = activePaneId;
+    const l3 = paneL3[pid];
+    const site = (l3 && showL3 && l3.station) || paneRadarSites[pid];
+    const newest = radFrames.length ? +radFrames[radFrames.length - 1].time : Date.now();
+    if (activeRadarNational && !(l3 && showL3)) loopLive = { mrms: true, newest };
+    else if (site && !String(site).includes('nexrad')) {
+        const prod = l3 && showL3 ? 'sr_bref' : (paneRadarProducts[pid] || 'sr_bref');
+        const t = siteRadarTimes[String(site).toUpperCase()];
+        loopLive = { site: String(site), product: prod, newest: t && t[prod] ? Date.parse(t[prod]) : newest };
+    }
+}
+async function loopLiveTick() {
+    if (!isPlaying || isPaused || !loopLive || loopLiveBusy) return;
+    loopLiveBusy = true;
+    try {
+        let latest = null;
+        if (loopLive.mrms) {
+            const t = (await fetchMrmsTimes()).map(x => Date.parse(x)).filter(Number.isFinite);
+            latest = t.length ? Math.max(...t) : null;
+        } else {
+            await fetchSiteRadarTimes(loopLive.site, true);
+            const t = siteRadarTimes[loopLive.site.toUpperCase()];
+            latest = t && t[loopLive.product] ? Date.parse(t[loopLive.product]) : null;
+        }
+        if (latest && latest > loopLive.newest + 30000 && isPlaying && !isPaused) {
+            addLiveLog(`LOOP: new scan ${new Date(latest).toISOString().substring(11, 16)}Z — loop updated`, '#00ff88');
+            stopAnimation();
+            await startAnimation();
+        }
+    } catch (_) { } finally { loopLiveBusy = false; }
+}
+
 function stopAnimation() {
+    loopLive = null;
     if (animationTimer) {
         clearTimeout(animationTimer);
         animationTimer = null;
@@ -15920,11 +15996,15 @@ function createRadarLegend(paneId) {
 // Decoded + rendered server-side (/api/radar-l3) into a transparent, georeferenced
 // PNG, dropped onto the pane's map as an image source. Per-pane; keeps the legacy
 // IEM/OpenGeo radar fully intact (this is an independent overlay behind its own items).
-async function loadL3Radar(paneId, station, product) {
+const l3InFlight = {};
+async function loadL3Radar(paneId, station, product, opts = {}) {
     const map = maps[paneId];
     if (!map) return;
     const srcTag = product.startsWith('L') ? 'L2' : 'L3 NODD';
-    addLiveLog(`${srcTag}: Loading ${station} ${product}...`, '#33c27a');
+    const want = `${station}|${product}`;
+    if (opts.quiet && l3InFlight[paneId] === want) return;   // previous poll still rendering
+    l3InFlight[paneId] = want;
+    if (!opts.quiet) addLiveLog(`${srcTag}: Loading ${station} ${product}...`, '#33c27a');
     try {
         // No cache-buster: the endpoint sets max-age=30, so the edge answers a
         // repeat request (another pane, a reload, a product toggled back) in
@@ -15933,6 +16013,10 @@ async function loadL3Radar(paneId, station, product) {
         const res = await fetch(`/api/radar-l3?station=${station}&product=${product}`);
         const data = await res.json();
         if (!data.success) throw new Error(data.error || 'render failed');
+        const cur = paneL3[paneId];
+        // A routine poll that finds the same scan changes nothing on screen.
+        if (opts.quiet && (!cur || `${cur.station}|${cur.product}` !== want)) return;   // user switched meanwhile
+        if (opts.quiet && cur.meta && cur.meta.time === data.meta.time && isLayerVisible(map, 'radar-l3-layer')) return;
         if (map.getSource('radar-l3')) {
             map.getSource('radar-l3').updateImage({ url: data.image, coordinates: data.coordinates });
         } else {
@@ -15949,7 +16033,9 @@ async function loadL3Radar(paneId, station, product) {
         if (paneId === activePaneId) { refreshTimestampLabel(); updateL3TiltControl(); }
         addLiveLog(`${srcTag}: ${station} ${data.meta.name} @ ${data.meta.time} (el ${data.meta.elevation}°${data.meta.azimuth_deg ? `, ${data.meta.azimuth_deg}° az` : ''})`, '#00ff88');
     } catch (e) {
-        addLiveLog(`${srcTag} ERROR: ${e.message}`, '#ff3333');
+        if (!opts.quiet) addLiveLog(`${srcTag} ERROR: ${e.message}`, '#ff3333');
+    } finally {
+        if (l3InFlight[paneId] === want) delete l3InFlight[paneId];
     }
 }
 
@@ -16999,7 +17085,7 @@ function startAutoRefresh() {
         // (only when it changed) so all zoom levels match and the label tracks it.
         sites.forEach(site => fetchSiteRadarTimes(site, true));
         updateHealth('radar');
-    }, 60 * 1000);
+    }, 20 * 1000);
 
     // National mosaic — MRMS publishes every 2 min, so refresh at that cadence.
     setInterval(() => {
@@ -17888,6 +17974,11 @@ function initSyncButton() {
 // date when you ship something users would notice — a "NEW" dot shows until the
 // user opens the panel (tracked in localStorage by the newest release date).
 const CHANGELOG = [
+    { date: 'Dec 6, 2026', items: [
+        '<b>Radar loops stay live.</b> A playing loop used to freeze at the moment you pressed Play, because every refresh paused while looping. During a fast-moving event that meant a 15-minute-old loop. Now the loop checks for a newer scan every 30 s and rebuilds itself to end on it; older frames come back from the cache. Site loops are also built from the scans the radar actually took, including SAILS low-level rescans (about every 2 to 3 minutes during severe weather), instead of guessed clock times.',
+        '<b>Faster site radar.</b> NCEP posts each scan about 1.3 minutes after the radar takes it, the same as Level III. The app now checks every 20 s instead of every 60 s, and repoints when the product on screen advances (velocity no longer waits for reflectivity). Level III overlays are checked every 30 s instead of every 2 minutes, and a check that finds the same scan leaves the image alone.',
+        '<b>Level III reflectivity and velocity</b> are now in the NODD (Level III) menu, alongside SRM, CC, ZDR and KDP, with the same tilt control (0.5°, 0.9°, 1.3°, 1.8° where the scan strategy has them).'
+    ]},
     { date: 'Nov 25, 2026 (update 2)', items: [
         '<b>GFS is now really GFS.</b> In Model Comparison and the forecast Skew-T, the GFS data came from a blended source that is HRRR, value for value, for about the first 58 hours over the lower 48. So HRRR and GFS were the same there, and the model spread looked smaller than it was. Both now use the global GFS throughout.'
     ]},
@@ -20693,14 +20784,22 @@ function init() {
     checkNewWarnings();
     setInterval(() => guardedRefresh('warnings', checkNewWarnings), 15 * 1000);
 
-    // NEXRAD Level III (NODD) — poll for new scans on any pane showing an L3 overlay
+    // Playing loops pick up each new scan (see loopLiveTick).
+    setInterval(loopLiveTick, 30 * 1000);
+
+    // NEXRAD Level III (NODD) — poll for new scans on any pane showing an L3
+    // overlay. 30 s matches the endpoint's edge cache, so a poll costs at most
+    // one render per station/product per 30 s however many panes ask.
     setInterval(() => {
+        if (isPlaying) return;
         Object.keys(paneL3).forEach(pid => {
             const st = paneL3[pid];
             if (st && maps[pid] && isLayerVisible(maps[pid], 'radar-l3-layer')) {
-                loadL3Radar(pid, st.station, st.product);
+                loadL3Radar(pid, st.station, st.product, { quiet: true });
             }
         });
+    }, 30 * 1000);
+    setInterval(() => {
         // Storm tracks (STI) and meso/TVS markers follow the volume-scan cadence.
         Object.keys(paneStormAttr).forEach(pid => {
             if (maps[pid] && isLayerVisible(maps[pid], 'storm-attr-cell')) {

@@ -3,8 +3,17 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+// A VDM carries only the day, so parseVdm takes the month from today's date.
+// The tests run on a fixed clock (the evening of the Isaias fixes) so they
+// pass in any month.
+const CLOCK = Date.UTC(2026, 9, 7, 18, 0);
+class FixedDate extends Date {
+    constructor(...a) { if (a.length) super(...a); else super(CLOCK); }
+    static now() { return CLOCK; }
+}
 const M = require('./_load').load(['esc', 'adeckDtgMs', 'parseVdm', 'reconMissionActive', 'latestReconHtml',
-    'fcstMiles', 'compass16', 'stormVdms', 'reconFixMotion', 'reconHhmm', 'reconFixFeatures', 'reconFixPopupHtml', 'reconFixLegendHtml']);
+    'fcstMiles', 'compass16', 'stormVdms', 'reconFixMotion', 'reconHhmm', 'reconFixFeatures', 'reconFixPopupHtml', 'reconFixLegendHtml'],
+    { Date: FixedDate });
 
 // NOAA3's 16:48Z fix in Isaias, Oct 7 2026 (trimmed).
 const VDM = `URNT12 KWBC 071711
