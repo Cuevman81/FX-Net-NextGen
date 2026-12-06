@@ -81,5 +81,37 @@ class TestMrms(unittest.TestCase):
             R.mrms_region(X, (0, 0, 0), grid, 33.0, 10.0)
 
 
+class TestLevel2Live(unittest.TestCase):
+    def test_newest_volume_wraps_at_999(self):
+        # KDGX on 2026-12-06: 463..999 then 1..86, plus an orphan 242.
+        vols = list(range(463, 1000)) + list(range(1, 87)) + [242]
+        self.assertEqual(R._l2_newest_volume(vols), 86)
+        self.assertEqual(R._l2_newest_volume([5, 6, 7]), 7)
+        self.assertIsNone(R._l2_newest_volume([]))
+
+    @staticmethod
+    def _cut(eln, el, n, t, moment=True):
+        v = np.ones(4, np.float32) if moment else None
+        return [(eln, el, i * 360.0 / n, v, 2000, 250, (20793, t)) for i in range(n)]
+
+    def test_picks_newest_whole_cut_not_the_one_still_scanning(self):
+        rads = (self._cut(1, 0.48, 720, 1) + self._cut(2, 0.9, 720, 2) +
+                self._cut(3, 0.48, 720, 3) + self._cut(4, 1.3, 360, 4) +
+                self._cut(5, 0.48, 200, 5))        # SAILS cut still being scanned
+        c = R._l2_cut_from(rads, 0.5, pick_last=True)
+        self.assertEqual(c['time'], (20793, 3))
+        self.assertEqual(len(c['radials']), 720)
+        self.assertEqual(R._l2_cut_from(rads, 0.5)['time'], (20793, 1))   # archive: first cut
+
+    def test_a_read_that_starts_mid_cut_cannot_use_that_cut(self):
+        rads = self._cut(3, 0.48, 400, 3) + self._cut(4, 1.3, 360, 4)
+        self.assertIsNone(R._l2_cut_from(rads, 0.5, pick_last=True, need_start=True))
+        self.assertIsNotNone(R._l2_cut_from(rads, 0.5, pick_last=True, need_start=False))
+
+    def test_cut_without_the_moment_is_skipped(self):
+        rads = self._cut(1, 0.48, 720, 1, moment=False) + self._cut(2, 0.9, 720, 2)
+        self.assertIsNone(R._l2_cut_from(rads, 0.5))
+
+
 if __name__ == '__main__':
     unittest.main()

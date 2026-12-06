@@ -876,14 +876,12 @@ def _l2_fetch_more(url, data, upto):
     return data + chunk, (int(total) if total.isdigit() else None)
 
 
-def _l2_scan(data, want_el, moment):
-    """Walk the LDM records and gather the first surveillance cut within 0.3°
-    of want_el that carries `moment`. Returns (cut, complete, vol, ended):
-    cut = dict(el, radials=[(az, values, first_gate_m, gate_m)], time),
-    complete = a later cut began (so this one is whole), ended = the file's
-    last record was inside the bytes we have."""
-    pos = 24                                   # 24-byte volume header
-    cuts, order, vol, ended = {}, [], {}, False
+def _l2_parse(data, pos, moment):
+    """Walk LDM records from byte `pos` (24 for a whole volume file, 0 for a
+    real-time chunk after the first). Returns (radials, vol, ended): one tuple
+    per Message 31 radial, (elnum, el, az, values or None, first_gate_m,
+    gate_m, (jdate, ms)), with values only where the radial carries `moment`."""
+    out, vol, ended = [], {}, False
     while pos + 4 <= len(data):
         size = struct.unpack_from('>i', data, pos)[0]
         pos += 4
@@ -919,10 +917,7 @@ def _l2_scan(data, want_el, moment):
                 vol = dict(lat=struct.unpack_from('>f', raw, b + 8)[0],
                            lon=struct.unpack_from('>f', raw, b + 12)[0],
                            vcp=struct.unpack_from('>H', raw, b + 40)[0])
-            cut = cuts.get(elnum)
-            if cut is None:
-                cut = cuts[elnum] = dict(el=el, radials=[], has=False, time=(jdate, ms))
-                order.append(elnum)
+            phys, r0, gw = None, 0, 0
             if moment in blocks:
                 b = blocks[moment]
                 ngates, r0, gw = struct.unpack_from('>HHH', raw, b + 8)
@@ -934,57 +929,118 @@ def _l2_scan(data, want_el, moment):
                     codes = np.frombuffer(raw, np.uint8, ngates, b + 28).astype(np.float32)
                 phys = (codes - offset) / scale
                 phys[codes < 2] = np.nan           # 0 = below threshold, 1 = range folded
-                cut['has'] = True
-                cut['radials'].append((az, phys, r0, gw, el))
+            out.append((elnum, el, az, phys, r0, gw, (jdate, ms)))
             p += (msize * 2 + 12) if msize else 2432
         if last:
             ended = True
             break
-    # The header angle of a cut's first radial is taken while the antenna is
-    # still settling (0.4° for the 0.5° cut is typical), so judge each cut by
-    # the median angle of its radials and take the closest one within 0.35°.
+    return out, vol, ended
+
+
+def _l2_cut_from(rads, want_el, pick_last=False, need_start=False):
+    """Group radials into cuts (runs of one elevation number) and pick the one
+    nearest want_el (within 0.35°, by median angle: a cut's first radials are
+    taken while the antenna settles) that carries the moment. Only cuts known
+    to be whole qualify: a later cut has begun, and with need_start, an earlier
+    one too (a real-time read can begin mid-cut). pick_last takes the newest
+    such cut (a SAILS rescan) instead of the closest."""
+    segs = []
+    for r in rads:
+        if segs and segs[-1][0] == r[0]:
+            segs[-1][1].append(r)
+        else:
+            segs.append((r[0], [r]))
     best = None
-    for i, elnum in enumerate(order):
-        c = cuts[elnum]
-        if not c['has'] or len(c['radials']) < 100:
+    for i, (_eln, rr) in enumerate(segs):
+        if i + 1 >= len(segs) or (need_start and i == 0):
             continue
-        med = float(np.median([r[4] for r in c['radials']]))
+        rr = [r for r in rr if r[3] is not None]
+        if len(rr) < 100:
+            continue
+        med = float(np.median([r[1] for r in rr]))
         d = abs(med - want_el)
-        if d <= 0.35 and (best is None or d < best[0]):
-            best = (d, i, c, med)
+        if d > 0.35:
+            continue
+        if best is None or (pick_last or d < best[0]):
+            best = (d, med, rr)
     if best is None:
-        return None, False, vol, ended
-    _d, i, c, med = best
-    c['el'] = round(med, 2)
-    return c, (i + 1 < len(order)), vol, ended
+        return None
+    _d, med, rr = best
+    return dict(el=round(med, 2), time=rr[0][6], radials=[(r[2], r[3], r[4], r[5], r[1]) for r in rr])
 
 
-@_budgeted
-def build_l2(station, product, offset=0):
-    if not _STATION_RE.match(station):
-        raise ValueError('invalid station')
-    tilt, mom = product[1], product[2]
-    moment, base, name = L2_MOMENT[mom]
-    want_el = L2_TILT_DEG[tilt]
-    st4 = _l2_station4(station)
-    keys = _l2_keys(st4, offset)
-    if len(keys) <= offset:
-        raise ValueError(f'no recent Level II volume for {st4}' + (f' (scan -{offset})' if offset else ''))
-    key = keys[-1 - offset]
-    url = f"{L2_BUCKET}/{key}"
-    data, total, cut, complete, vol, ended = b'', None, None, False, {}, False
-    for upto in _L2_STEPS:
-        if total is not None and len(data) >= total:
-            break
-        data, t = _l2_fetch_more(url, data, upto if total is None else min(upto, total))
-        total = t or total
-        cut, complete, vol, ended = _l2_scan(data, want_el, moment)
-        if cut and (complete or ended):
-            break
-        if ended:
-            break
-    if not cut or not vol:
-        raise ValueError(f'{name} at {want_el}° is not in this volume (VCP {vol.get("vcp", "?")})')
+def _l2_scan(data, want_el, moment):
+    """The cut nearest want_el carrying `moment` in a whole-volume byte prefix.
+    Returns (cut, complete, vol, ended)."""
+    rads, vol, ended = _l2_parse(data, 24, moment)
+    cut = _l2_cut_from(rads, want_el)
+    if cut is None and ended:
+        # The last cut of a finished file has no successor but is whole.
+        cut = _l2_cut_from(rads + [(-1, 0.0, 0.0, None, 0, 0, (0, 0))], want_el)
+    return cut, cut is not None, vol, ended
+
+
+# ── Real-time Level II: the chunks bucket ──
+# The archive above posts a volume only after it ends (6-11 min behind).
+# Unidata's chunks bucket posts each volume in ~200 KB pieces every few seconds
+# as the radar scans: <ST4>/<volume 1-999>/<YYYYMMDD-HHMMSS>-<nnn>-<S|I|E>. The
+# first piece starts with the 24-byte volume header; the rest are bare LDM
+# records. Reading backward from the newest piece to the newest whole 0.5° cut
+# (often a SAILS rescan mid-volume) gave cuts 0.6-1.2 min old at KDGX, KGWX
+# and KHDC on 2026-12-06, newer than NCEP's site reflectivity at the time.
+L2_CHUNKS = 'https://unidata-nexrad-level2-chunks.s3.amazonaws.com'
+
+
+def _l2_newest_volume(vols):
+    """Volume folders count 1-999 and wrap; the newest ends the longest run."""
+    have = set(vols)
+    best = None
+    for v in vols:
+        if ((v - 2) % 999) + 1 in have:
+            continue                           # not the start of a run
+        n, length = v, 1
+        while (n % 999) + 1 in have and length < 999:
+            n, length = (n % 999) + 1, length + 1
+        if best is None or length > best[0]:
+            best = (length, n)
+    return best[1] if best else None
+
+
+def _l2_live_cut(st4, want_el, moment):
+    hdr = {'User-Agent': 'FXNet-Proxy/1.0'}
+    lst = lambda q: _urlopen(urllib.request.Request(f'{L2_CHUNKS}/?list-type=2&{q}', headers=hdr), 10).read().decode()
+    vols = [int(v) for v in re.findall(rf'<Prefix>{st4}/(\d+)/</Prefix>', lst(f'prefix={st4}/&delimiter=/&max-keys=1000'))]
+    newest = _l2_newest_volume(vols)
+    if newest is None:
+        return None, {}
+    prev = ((newest - 2) % 999) + 1
+    keys = []
+    for v in (prev, newest):
+        if v in set(vols):
+            keys += sorted(re.findall(r'<Key>([^<]+)</Key>', lst(f'prefix={st4}/{v}/')),
+                           key=lambda k: int(k.rsplit('-', 2)[1]))
+    got, idx = {}, len(keys)
+    import concurrent.futures as cf
+    fetch = lambda k: _urlopen(urllib.request.Request(f'{L2_CHUNKS}/{k}', headers=hdr), 10).read()
+    while idx > 0 and len(got) < 48:           # ~10 MB at most
+        grp = keys[max(0, idx - 8):idx]
+        idx -= len(grp)
+        with cf.ThreadPoolExecutor(8) as ex:
+            for k, b in zip(grp, ex.map(fetch, grp)):
+                got[k] = b
+        rads, vol = [], {}
+        for k in keys[idx:]:
+            b = got[k]
+            r, v, _e = _l2_parse(b, 24 if b[:4] == b'AR2V' else 0, moment)
+            rads += r
+            vol = vol or v
+        cut = _l2_cut_from(rads, want_el, pick_last=True, need_start=idx > 0)
+        if cut:
+            return cut, vol
+    return None, {}
+
+
+def _l2_render(station, product, cut, vol, base, name, key, bytes_read=None):
     rads = cut['radials']
     widths = [r[3] for r in rads]
     gw_m = max(set(widths), key=widths.count)      # gate spacing (m), 250 for these moments
@@ -1010,7 +1066,8 @@ def build_l2(station, product, offset=0):
         'station': station, 'product': product, 'name': name + ' (super-res)', 'units': dec['units'],
         'elevation': dec['el'], 'time': dec['time'], 'max_range_km': round(dec['max_range'], 1), 'key': key,
         'hires': True, 'azimuth_deg': 0.5, 'gate_km': gate_km, 'source': 'Level II',
-        'vcp': vol.get('vcp'), 'radials': len(rads), 'bytes_read': len(data),
+        'vcp': vol.get('vcp'), 'radials': len(rads), 'bytes_read': bytes_read,
+        'live': key == 'live',
     }
     return {
         'success': True,
@@ -1018,6 +1075,47 @@ def build_l2(station, product, offset=0):
         'coordinates': coords,
         'meta': meta,
     }
+
+
+@_budgeted
+def build_l2(station, product, offset=0):
+    if not _STATION_RE.match(station):
+        raise ValueError('invalid station')
+    tilt, mom = product[1], product[2]
+    moment, base, name = L2_MOMENT[mom]
+    want_el = L2_TILT_DEG[tilt]
+    st4 = _l2_station4(station)
+    if offset == 0:
+        # Newest scan: read the real-time chunks, fall back to the archive.
+        try:
+            cut, vol = _l2_live_cut(st4, want_el, moment)
+            if cut and vol:
+                return _l2_render(station, product, cut, vol, base, name, 'live')
+        except SourceTooSlow:
+            raise
+        except Exception:
+            pass
+    # offset 0 is the live cut, so one scan back is the newest archived volume.
+    back = max(0, offset - 1)
+    keys = _l2_keys(st4, back)
+    if len(keys) <= back:
+        raise ValueError(f'no recent Level II volume for {st4}' + (f' (scan -{offset})' if offset else ''))
+    key = keys[-1 - back]
+    url = f"{L2_BUCKET}/{key}"
+    data, total, cut, complete, vol, ended = b'', None, None, False, {}, False
+    for upto in _L2_STEPS:
+        if total is not None and len(data) >= total:
+            break
+        data, t = _l2_fetch_more(url, data, upto if total is None else min(upto, total))
+        total = t or total
+        cut, complete, vol, ended = _l2_scan(data, want_el, moment)
+        if cut and (complete or ended):
+            break
+        if ended:
+            break
+    if not cut or not vol:
+        raise ValueError(f'{name} at {want_el}° is not in this volume (VCP {vol.get("vcp", "?")})')
+    return _l2_render(station, product, cut, vol, base, name, key, len(data))
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

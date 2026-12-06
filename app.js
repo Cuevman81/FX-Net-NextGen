@@ -13611,15 +13611,15 @@ function radarStatusRows(site) {
 
     const rows = [];
     const vcpStr = vcp ? `VCP ${vcp}${mode ? ' ' + mode.toUpperCase() : ''}` : '';
-    rows.push({ label: `${icao} ${online ? 'ON-LINE' : (oper || 'STATUS?')}${vcpStr ? ' · ' + vcpStr : ''}`, color: online ? '#33c27a' : '#ff5252' });
-    if (alarm && !/no alarms/i.test(alarm)) rows.push({ label: `⚠ ${alarm}`, color: '#ffb300' });
+    // The only clock time in a pane's list is each product's scan time. The
+    // feed latency used to sit on its own line with the time NWS last heard
+    // from the radar, which read as a second, newer scan time. It is now shown
+    // only when it is unusual (normally 0.1-0.5 s), on the status line.
     const cur = num(lat.current);
-    const l2t = lat.levelTwoLastReceivedTime;
-    const l2 = (l2t && l2t.length >= 16) ? l2t.substring(11, 16) + 'Z' : '';
-    if ((cur != null && !isNaN(+cur)) || l2) {
-        const latStr = (cur != null && !isNaN(+cur)) ? `L2 ${(+cur).toFixed(1)}s` : 'L2';
-        rows.push({ label: `${latStr}${l2 ? ' · ' + l2 : ''}`, color: '#7d8790' });
-    }
+    const slow = cur != null && !isNaN(+cur) && +cur >= 30;
+    rows.push({ label: `${icao} ${online ? 'ON-LINE' : (oper || 'STATUS?')}${vcpStr ? ' · ' + vcpStr : ''}${slow ? ` · FEED DELAY ${Math.round(+cur)} s` : ''}`,
+        color: !online ? '#ff5252' : slow ? '#ffb300' : '#33c27a' });
+    if (alarm && !/no alarms/i.test(alarm)) rows.push({ label: `⚠ ${alarm}`, color: '#ffb300' });
     return rows;
 }
 
@@ -18092,6 +18092,10 @@ function initSyncButton() {
 // date when you ship something users would notice — a "NEW" dot shows until the
 // user opens the panel (tracked in localStorage by the newest release date).
 const CHANGELOG = [
+    { date: 'Dec 6, 2026 (update 4)', items: [
+        '<b>Super-res CC is now live.</b> Level II volumes are only posted once the whole volume ends, so Correlation Coefficient · SR ran 6-10 minutes behind the site reflectivity. It now reads the real-time Level II feed (the radar\'s data in pieces every few seconds) and shows the newest complete 0.5° cut, including SAILS rescans in the middle of a volume: about 1-2 minutes after the radar scans, often newer than the site reflectivity beside it. Older loop frames still come from the archive.',
+        '<b>One time per product.</b> The radar list in each pane showed a second line such as "L2 0.1s · 13:49Z": the radar\'s data-feed delay and the last time NWS heard from it, which looked like a newer scan time. That line is gone; each product shows only its own scan time, and an unusual feed delay (30 s or more) appears in amber on the status line.'
+    ]},
     { date: 'Dec 6, 2026 (update 3)', items: [
         '<b>NODD trimmed to CC.</b> The site radar (top of the RADAR group) has sharper reflectivity, velocity, hydrometeor class and precipitation than the NODD Level III versions, so those NODD items are gone, along with NODD SRM, ZDR, KDP, VIL, echo tops and Level II ZDR. <b>Correlation Coefficient</b> stays, from Level III (with tilts) and Level II super-res, because the site radar does not offer CC. MRMS rotation tracks and MESH, storm tracks, meso/TVS markers and the VAD are unchanged.'
     ]},
