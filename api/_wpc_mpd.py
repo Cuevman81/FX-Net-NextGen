@@ -10,7 +10,7 @@ import traceback
 # WPC Mesoscale Precipitation Discussions (AWIPS FFGMPD). No clean "active" GeoJSON
 # feed exists (not in api.weather.gov, not in NOAA mapservices), so pull the recent
 # window from the IEM GIS archive (zipped shapefile) and filter to currently-active.
-IEM_MPD = 'https://mesonet.agron.iastate.edu/cgi-bin/request/gis/wpc_mpd.py'
+IEM_MPD = 'https://iem.weather.im/cgi-bin/request/gis/wpc_mpd.py'
 
 MPD_FILL = '#33c27a'   # green, distinct from the reddish SPC mesoscale-discussion color
 

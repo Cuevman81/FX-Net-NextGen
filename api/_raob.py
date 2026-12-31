@@ -11,7 +11,7 @@ import traceback
 # IEM decoded RAOB (mandatory + significant levels, ~50-250 levels) which takes
 # the ICAO id directly. Both are normalized to the same profile schema.
 WYO_URL = 'https://weather.uwyo.edu/wsgi/sounding?datetime={dt}&id={wmo}&type=TEXT:LIST&src=UNKNOWN'
-IEM_URL = 'https://mesonet.agron.iastate.edu/json/raob.py?ts={ts}&station={station}'
+IEM_URL = 'https://iem.weather.im/json/raob.py?ts={ts}&station={station}'
 _ROW = re.compile(r'^\s*-?\d')
 # Guard station/WMO before they reach an upstream URL — the host is fixed (no
 # SSRF), but this stops stray characters smuggling extra query params.

@@ -24,6 +24,13 @@ const FETCH_TIMEOUT_MS = 45000;
     };
 })();
 
+// Iowa Environmental Mesonet: METARs, storm reports, storm attributes, MOS,
+// BUFKIT, AFOS text, GOES tiles, boundaries. In December 2026 IEM moved here
+// from mesonet.agron.iastate.edu, which now answers a growing set of paths with
+// a 301 that carries no CORS header: browsers refuse to follow it, while curl
+// and Python do, so a server-side check of the old address looks healthy.
+const IEM_HOST = 'https://iem.weather.im';
+
 // Collapse overlapping refreshes of the same feed. The fast pollers (15 s
 // warning/watch sweeps) can otherwise re-enter while the previous sweep is
 // still in flight on a slow link, doubling load and interleaving two sets of
@@ -381,7 +388,7 @@ const qpfWmsUrl = qpfId =>
     `https://mapservices.weather.noaa.gov/vector/rest/services/precip/wpc_qpf/MapServer/export?bbox={bbox-epsg-3857}&bboxSR=102100&layers=show:${qpfId}&size=512,512&imageSR=102100&format=png32&transparent=true&f=image`;
 const mrmsQpeWmsUrl = period => {
     const layerMap = { '1h': 'mrms_p1h', '24h': 'mrms_p24h', '48h': 'mrms_p48h', '72h': 'mrms_p72h' };
-    return `https://mesonet.agron.iastate.edu/cgi-bin/wms/us/mrms_nn.cgi?service=WMS&version=1.1.1&request=GetMap&layers=${layerMap[period] || 'mrms_p1h'}&format=image/png&transparent=true&styles=&srs=EPSG:3857&width=256&height=256&bbox={bbox-epsg-3857}`;
+    return `${IEM_HOST}/cgi-bin/wms/us/mrms_nn.cgi?service=WMS&version=1.1.1&request=GetMap&layers=${layerMap[period] || 'mrms_p1h'}&format=image/png&transparent=true&styles=&srs=EPSG:3857&width=256&height=256&bbox={bbox-epsg-3857}`;
 };
 let isSyncingMaps = false;
 // Panes pinned to an independent view — they neither drive nor follow the
@@ -598,7 +605,7 @@ async function fetchGoesSectorBounds(sectorKey) {
     // Channel 13 is published for every sector and defines the footprint; the
     // other bands cover the same ground at a different pixel size.
     for (const sat of GOES_BIRDS[s.bird].sats) {
-        const base = `https://mesonet.agron.iastate.edu/data/gis/images/GOES/${dir}/channel13/${sat}_C13`;
+        const base = `${IEM_HOST}/data/gis/images/GOES/${dir}/channel13/${sat}_C13`;
         try {
             const [wldRes, pngRes] = await Promise.all([
                 fetch(`${base}.wld`, { cache: 'no-store' }),
@@ -738,7 +745,7 @@ function goesChannelUrl(ch, sectorKey) {
     // (nowCOAST only has category-based layers so all visible channels look identical there)
     const s = goesSectorDef(sectorKey);
     const pad = String(ch).padStart(2, '0');
-    return `https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/goes_${s.bird}_${s.tile}_ch${pad}/{z}/{x}/{y}.png`;
+    return `${IEM_HOST}/cache/tile.py/1.0.0/goes_${s.bird}_${s.tile}_ch${pad}/{z}/{x}/{y}.png`;
 }
 
 function getNowCoastSatLayer(ch) {
@@ -852,7 +859,7 @@ async function fetchIemGoesValid(ch, sectorKey) {
     const dir = s.dir || 'fulldisk';
     for (const sat of GOES_BIRDS[s.bird].sats) {
         try {
-            const r = await fetch(`https://mesonet.agron.iastate.edu/data/gis/images/GOES/${dir}/channel${pad}/${sat}_C${pad}.json`, { cache: 'no-store' });
+            const r = await fetch(`${IEM_HOST}/data/gis/images/GOES/${dir}/channel${pad}/${sat}_C${pad}.json`, { cache: 'no-store' });
             if (!r.ok) continue;
             const j = await r.json();
             if (j?.meta?.valid) { iemGoesValid[key] = j.meta.valid; return j.meta.valid; }
@@ -941,7 +948,7 @@ function lightningUrl(isoTimeStr) {
 const NDFD_TEMP_URL = 'https://mapservices.weather.noaa.gov/raster/services/NDFD/NDFD_temp/MapServer/WMSServer?service=WMS&version=1.1.1&request=GetMap&layers=1&format=image/png&transparent=true&styles=&srs=EPSG:3857&width=256&height=256&bbox={bbox-epsg-3857}';
 
 function iemRadarAnimUrl(layerName) {
-    return `https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/${layerName}/{z}/{x}/{y}.png`;
+    return `${IEM_HOST}/cache/tile.py/1.0.0/${layerName}/{z}/{x}/{y}.png`;
 }
 
 function ridgeRadarUrl(date) {
@@ -952,7 +959,7 @@ function ridgeRadarUrl(date) {
     // Radar usually on 5-min cadence
     const mi = String(Math.floor(date.getUTCMinutes() / 5) * 5).padStart(2, '0');
     const ts = `${y}${mo}${d}${h}${mi}`;
-    return `https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/ridge::USCOMP-N0Q-${ts}/{z}/{x}/{y}.png`;
+    return `${IEM_HOST}/cache/tile.py/1.0.0/ridge::USCOMP-N0Q-${ts}/{z}/{x}/{y}.png`;
 }
 
 function siteRadarUrlBase(site, product, pinned = false) {
@@ -1095,7 +1102,7 @@ async function refreshImageryValidTimes() {
     const qpe = [...new Set(Object.entries(paneMrmsQpe).filter(([pid, v]) => v && maps[pid] && isLayerVisible(maps[pid], 'mrms-qpe-layer')).map(([, v]) => v))];
     if (qpe.length) {
         jobs.push(Promise.all(qpe.map(per =>
-            fetch(`https://mesonet.agron.iastate.edu/data/gis/images/4326/mrms/p${per}.json`, { cache: 'no-store' })
+            fetch(`${IEM_HOST}/data/gis/images/4326/mrms/p${per}.json`, { cache: 'no-store' })
                 .then(r => r.ok ? r.json() : null).then(j => j && j.meta && j.meta.end_valid).catch(() => null)
         )).then(ts => {
             // The oldest on screen: one stalled period should not hide behind a fresh one.
@@ -1766,7 +1773,7 @@ function setupMapLayers(map, paneId) {
     // ─── Layer 1: State Boundaries (visible by default) ───
     map.addSource('states', {
         type: 'raster',
-        tiles: ['https://mesonet.agron.iastate.edu/cgi-bin/wms/us/states.cgi?VERSION=1.1.1&SERVICE=WMS&REQUEST=GetMap&LAYERS=usstates&FORMAT=image/png&TRANSPARENT=true&STYLES=&SRS=EPSG:3857&WIDTH=256&HEIGHT=256&BBOX={bbox-epsg-3857}'],
+        tiles: [IEM_HOST + '/cgi-bin/wms/us/states.cgi?VERSION=1.1.1&SERVICE=WMS&REQUEST=GetMap&LAYERS=usstates&FORMAT=image/png&TRANSPARENT=true&STYLES=&SRS=EPSG:3857&WIDTH=256&HEIGHT=256&BBOX={bbox-epsg-3857}'],
         tileSize: 256
     });
     // IEM renders these lines in pure black; raster-brightness-min:1 lifts the
@@ -1778,7 +1785,7 @@ function setupMapLayers(map, paneId) {
     // crisp at every zoom (re-rendered per bbox), unlike a coarse vector file.
     map.addSource('counties', {
         type: 'raster',
-        tiles: ['https://mesonet.agron.iastate.edu/cgi-bin/wms/us/counties.cgi?VERSION=1.1.1&SERVICE=WMS&REQUEST=GetMap&LAYERS=uscounties&FORMAT=image/png&TRANSPARENT=true&STYLES=&SRS=EPSG:3857&WIDTH=256&HEIGHT=256&BBOX={bbox-epsg-3857}'],
+        tiles: [IEM_HOST + '/cgi-bin/wms/us/counties.cgi?VERSION=1.1.1&SERVICE=WMS&REQUEST=GetMap&LAYERS=uscounties&FORMAT=image/png&TRANSPARENT=true&STYLES=&SRS=EPSG:3857&WIDTH=256&HEIGHT=256&BBOX={bbox-epsg-3857}'],
         tileSize: 256
     });
     map.addLayer({ id: 'counties-layer', type: 'raster', source: 'counties', layout: { visibility: 'none' }, paint: { 'raster-opacity': 0.7, 'raster-brightness-min': 1 } });
@@ -2615,7 +2622,7 @@ function setupMapLayers(map, paneId) {
     // MRMS QPE — gauge-corrected precipitation estimates (IEM WMS, transparent for no-data)
     map.addSource('mrms-qpe', {
         type: 'raster',
-        tiles: ['https://mesonet.agron.iastate.edu/cgi-bin/wms/us/mrms_nn.cgi?service=WMS&version=1.1.1&request=GetMap&layers=mrms_p1h&format=image/png&transparent=true&styles=&srs=EPSG:3857&width=256&height=256&bbox={bbox-epsg-3857}'],
+        tiles: [IEM_HOST + '/cgi-bin/wms/us/mrms_nn.cgi?service=WMS&version=1.1.1&request=GetMap&layers=mrms_p1h&format=image/png&transparent=true&styles=&srs=EPSG:3857&width=256&height=256&bbox={bbox-epsg-3857}'],
         tileSize: 256
     });
     map.addLayer({ id: 'mrms-qpe-layer', type: 'raster', source: 'mrms-qpe', layout: { visibility: 'none' }, paint: { 'raster-opacity': 0.85 } });
@@ -5036,7 +5043,7 @@ async function fetchMETARs() {
             const batch = US_STATES.slice(i, i + batchSize);
             const results = await Promise.allSettled(
                 batch.map(st =>
-                    fetch(`https://mesonet.agron.iastate.edu/api/1/currents.geojson?network=${st}_ASOS`)
+                    fetch(`${IEM_HOST}/api/1/currents.geojson?network=${st}_ASOS`)
                         .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
                 )
             );
@@ -5369,7 +5376,7 @@ async function fetchLSRs(show) {
         const now = new Date();
         const start = new Date(now.getTime() - 24 * 60 * 60 * 1000);
         const fmt = d => d.toISOString().replace(/[-:T]/g, '').substring(0, 12);
-        const url = `https://mesonet.agron.iastate.edu/geojson/lsr.geojson?sts=${fmt(start)}&ets=${fmt(now)}&wfos=`;
+        const url = `${IEM_HOST}/geojson/lsr.geojson?sts=${fmt(start)}&ets=${fmt(now)}&wfos=`;
         const res = await fetch(url);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
@@ -7166,7 +7173,7 @@ function initTides() {
 // HDOBs (URNT15/URPA15): 30-sec aircraft obs transmitted in 10-min batches
 // while a mission is airborne. TCPOD (REPRPD): CARCAH's daily recon tasking.
 // VDM (REPNT2/REPPN2): vortex center fixes. All fetched as raw AFOS text.
-const AFOS_RETRIEVE = 'https://mesonet.agron.iastate.edu/cgi-bin/afos/retrieve.py';
+const AFOS_RETRIEVE = IEM_HOST + '/cgi-bin/afos/retrieve.py';
 
 async function fetchAfos(pil, limit) {
     const res = await fetch(cacheBust(`${AFOS_RETRIEVE}?pil=${pil}&fmt=text&limit=${limit}`));
@@ -10440,7 +10447,7 @@ const _polyOnly = fs => fs.filter(f => f.geometry &&
 // max hail size, VIL, and the height of max reflectivity. `drct` is the bearing
 // the cell is moving FROM (same convention as the L3 product), so the motion
 // vector runs out along the reciprocal.
-const NEXRAD_ATTR_URL = 'https://mesonet.agron.iastate.edu/geojson/nexrad_attr.py';
+const NEXRAD_ATTR_URL = IEM_HOST + '/geojson/nexrad_attr.py';
 const _NATT_VECTOR_MIN_KT = 5;  // below this the reported direction is noise
 const _NATT_VECTOR_SECS = 30 * 60;
 
@@ -13166,7 +13173,7 @@ function attachMeteoHover(svg) {
 // - Open-Meteo interpolates ECMWF's precip-type CODES linearly between steps, so
 //   hourly output invents freezing rain (code 3) at 40 F. Native steps only.
 // - AIGEFS "snowfall" is a 0 C cutoff added by Open-Meteo, so it is left out.
-const IEM_BUFKIT = 'https://mesonet.agron.iastate.edu/api/1/nws/bufkit.json';
+const IEM_BUFKIT = IEM_HOST + '/api/1/nws/bufkit.json';
 const WINTER_MODELS = [
     { id: 'RRFS',  label: 'RRFS',  color: '#ff4f6d', every: 6, off: 0, lag: 2 },
     { id: 'HRRR',  label: 'HRRR',  color: '#ff8a3c', every: 6, off: 0, lag: 1 },
@@ -15094,6 +15101,18 @@ function _modelRunUsable(meta) {
     return age > -3600 * 1000 && age <= 3 * interval + 6 * 3600 * 1000;
 }
 
+// Past that limit the cause is one of two, and they need opposite messages.
+// Within 16 days (the longest forecast) the stated run can still be what is on
+// the chart: the source stopped updating the model, as it did AIGEFS on
+// 2026-12-29. Older than that, the stated run could not reach today, so only
+// the metadata is frozen (CMC GEM).
+function _modelRunState(meta) {
+    if (_modelRunUsable(meta)) return 'ok';
+    const init = meta && meta.last_run_initialisation_time;
+    const age = init ? Date.now() - init * 1000 : NaN;
+    return age > 0 && age <= 16 * 864e5 ? 'late' : 'unknown';
+}
+
 // Same UTC day → bare hour ("06Z"); otherwise carry the date ("11/18Z").
 function _modelRunLabel(initSec) {
     const d = new Date(initSec * 1000), now = new Date();
@@ -15114,8 +15133,9 @@ async function fetchModelRuns() {
             const r = await fetch(cacheBust(`https://api.open-meteo.com/data/${m.runDir}/static/meta.json`));
             if (!r.ok) throw new Error(`HTTP ${r.status}`);
             const j = await r.json();
-            out[m.id] = _modelRunUsable(j)
-                ? { ok: true, init: j.last_run_initialisation_time, avail: j.last_run_availability_time }
+            const state = _modelRunState(j);
+            out[m.id] = state !== 'unknown'
+                ? { ok: true, late: state === 'late', init: j.last_run_initialisation_time, avail: j.last_run_availability_time }
                 : { ok: false, why: 'source has stopped publishing a current cycle time' };
         } catch (e) {
             out[m.id] = { ok: false, why: e.message };
@@ -15247,12 +15267,13 @@ function renderModelCompare() {
         let runHTML;
         if (r && r.ok) {
             const ageH = Math.max(0, (Date.now() - r.init * 1000) / 3600000);
-            runHTML = `<span style="color:${m.color};font-family:'Roboto Mono',monospace;" `
+            runHTML = `<span style="color:${r.late ? '#ffb300' : m.color};font-family:'Roboto Mono',monospace;" `
                 + `title="${esc(m.label)} ${esc(m.runDir)} — initialised ${new Date(r.init * 1000).toISOString().replace('T', ' ').substring(0, 16)}Z, `
-                + `${ageH.toFixed(1)} h ago">${esc(_modelRunLabel(r.init))}</span>`;
+                + `${ageH.toFixed(1)} h ago${r.late ? '. Newer runs are overdue: this trace is an old forecast' : ''}">`
+                + `${esc(_modelRunLabel(r.init))}${r.late ? ` · ${Math.round(ageH)} h old` : ''}</span>`;
         } else {
             runHTML = `<span style="color:#8a6d3b;font-family:'Roboto Mono',monospace;" `
-                + `title="Cycle time unavailable — ${esc((r && r.why) || 'no metadata')}. The forecast itself is current.">run ?</span>`;
+                + `title="Cycle time unavailable — ${esc((r && r.why) || 'no metadata')}. The age of this trace cannot be confirmed.">run ?</span>`;
         }
         const sw = document.createElement('button');
         sw.type = 'button';
@@ -15685,7 +15706,7 @@ async function loadMos(stationRaw, modelId) {
     if (locEl) locEl.textContent = `Loading ${station} ${def.label}…`;
     body.innerHTML = `<div style="color:#7d8790;font-size:12px;padding:20px;">Fetching ${esc(def.label)} for ${esc(station)}…</div>`;
     try {
-        const res = await fetch(`https://mesonet.agron.iastate.edu/api/1/mos.json?station=${encodeURIComponent(station)}&model=${encodeURIComponent(def.id)}`);
+        const res = await fetch(`${IEM_HOST}/api/1/mos.json?station=${encodeURIComponent(station)}&model=${encodeURIComponent(def.id)}`);
         if (res.status === 404) throw new Error(`No MOS site ${station}. MOS is issued for airports — try a nearby ICAO id.`);
         if (!res.ok) throw new Error(`IEM HTTP ${res.status}`);
         const j = await res.json();
@@ -18552,6 +18573,10 @@ function initSyncButton() {
 // date when you ship something users would notice — a "NEW" dot shows until the
 // user opens the panel (tracked in localStorage by the newest release date).
 const CHANGELOG = [
+    { date: 'Dec 31, 2026', items: [
+        '<b>METARs, storm reports, storm attributes, MOS and Winter are back.</b> Iowa State\'s Mesonet moved to a new web address, and its old one now forwards some requests in a way browsers refuse to follow, so those products failed to load. Everything FX-Net reads from the Mesonet, satellite tiles and boundaries included, now uses the new address.',
+        '<b>Model Comparison says when a model is running late.</b> Where a run time looked too old, the panel showed <b>run ?</b> and said the forecast was current. That was wrong for AIGEFS this week: its source stopped updating after the 12Z Dec 29 run. A late model now shows that run and its age in amber. <b>run ?</b> is kept for models whose run time cannot be confirmed at all (CMC GEM).'
+    ]},
     { date: 'Dec 6, 2026 (update 7)', items: [
         '<b>Data Health shows how old the data is, not just when it was fetched.</b> Most rows only proved the app had reached the source, so a radar mosaic stuck on one frame still read LIVE. Each row now shows the source\'s own time: the newest radar scan and MRMS frame, the satellite image, the lightning frame, the observation time for METARs and buoys, the report time for storm reports and PIREPs, the issue time for outlooks, discussions, TAFs and ProbSevere, the gauge file time for rivers, and so on. Hover a row for its age and when it was last fetched. If a feed keeps answering but its data stops advancing, the row turns amber. A time shown with ~ is the last fetch, for sources with no time of their own.',
         '<b>Fires: MODIS detections are back, and VIIRS times are right.</b> The MODIS query filtered on fields the layer does not have, so it failed every time and only VIIRS fires appeared (234 MODIS detections were missing today). VIIRS fires were timed with a field that runs 8 hours ahead of the real one: popups showed acquisition times in the future, and the 24-hour window actually reached back 32 hours. Both are fixed, and fires and smoke now page through large results like air quality and rivers.',
@@ -20789,7 +20814,7 @@ function _modelSoundingProfile(rec, i) {
 // then ZIP/city geocoding. Empty falls back to the active pane's centre.
 async function _iemStationPoint(id) {
     try {
-        const r = await fetch(`https://mesonet.agron.iastate.edu/api/1/station/${encodeURIComponent(id)}.json`);
+        const r = await fetch(`${IEM_HOST}/api/1/station/${encodeURIComponent(id)}.json`);
         if (!r.ok) return null;
         const j = await r.json();
         const row = (j.data || [])[0];
