@@ -5129,14 +5129,16 @@ async function fetchSPCOutlook(day, show, prefetch) {
 
 // SPC Day 4-8 severe outlook (15%/30% probability areas, one product per day).
 // All five days merge into one source; features tagged D4-D8. A day with no
-// areas ships a "Predictability Too Low" placeholder (DN 0, empty geometry).
+// areas ships a "Predictability Too Low" or "Potential Too Low" placeholder
+// (DN 0, empty geometry). SPC moved these files here from /exper/day4-8/ on
+// 2026-12-02 and left the old copies in place, frozen, still answering 200.
 async function fetchSPCD48(show) {
     if (!show) { updateSidebarToActivePane(); return; }
     addLiveLog('SPC: Fetching Day 4-8 Severe Outlooks...', '#ffb300');
     try {
         const results = await Promise.all([4, 5, 6, 7, 8].map(async d => {
             try {
-                const r = await fetch(`https://www.spc.noaa.gov/products/exper/day4-8/day${d}prob.nolyr.geojson`);
+                const r = await fetch(`https://www.spc.noaa.gov/products/outlook/day${d}otlk_prob.nolyr.geojson`);
                 if (!r.ok) return [];
                 const j = await r.json();
                 if (d === 4) noteSpcIssued('spcD48', j);   // all five days share one issuance
@@ -5149,7 +5151,7 @@ async function fetchSPCD48(show) {
         const fc = { type: 'FeatureCollection', features: feats };
         Object.values(maps).forEach(m => { if (m.getSource('spc-d48')) m.getSource('spc-d48').setData(fc); });
         updateHealth('spcOutlook');
-        addLiveLog(`SPC: Day 4-8 loaded — ${feats.length ? feats.length + ' probability area(s)' : 'no areas (predictability too low)'}`, '#ffff00');
+        addLiveLog(`SPC: Day 4-8 loaded — ${feats.length ? feats.length + ' probability area(s)' : 'no areas (potential or predictability too low)'}`, '#ffff00');
     } catch (e) {
         addLiveLog(`SPC D4-8 ERROR: ${e.message}`, '#ff3333');
     }
@@ -18574,6 +18576,7 @@ function initSyncButton() {
 // user opens the panel (tracked in localStorage by the newest release date).
 const CHANGELOG = [
     { date: 'Dec 31, 2026', items: [
+        '<b>SPC Day 4-8 outlook is current again.</b> SPC moved these files on Dec 2 and left the old copies in place, so FX-Net kept drawing the Dec 2 outlook, marked EXPIRED. The Dec 6 note here said SPC had stopped reissuing it; that was wrong. It now reads the new location.',
         '<b>METARs, storm reports, storm attributes, MOS and Winter are back.</b> Iowa State\'s Mesonet moved to a new web address, and its old one now forwards some requests in a way browsers refuse to follow, so those products failed to load. Everything FX-Net reads from the Mesonet, satellite tiles and boundaries included, now uses the new address.',
         '<b>Model Comparison says when a model is running late.</b> Where a run time looked too old, the panel showed <b>run ?</b> and said the forecast was current. That was wrong for AIGEFS this week: its source stopped updating after the 12Z Dec 29 run. A late model now shows that run and its age in amber. <b>run ?</b> is kept for models whose run time cannot be confirmed at all (CMC GEM).'
     ]},
@@ -18585,7 +18588,7 @@ const CHANGELOG = [
         '<b>Map labels and coastlines ship with the app.</b> The fonts came from MapLibre\'s demo server, which is not meant for production use, and the coastlines and borders from a third-party file host. Both are now served from FX-Net itself, so an outage at either no longer strips the labels or the coastlines.'
     ]},
     { date: 'Dec 6, 2026 (update 6)', items: [
-        '<b>Issue times on forecast products.</b> The panel list showed when the app loaded an outlook (14:37Z), which says nothing about how current it is. It now shows when each was <b>issued</b>: SPC Day 1-3 and probabilistic outlooks, Day 4-8, fire weather, WPC excessive rainfall, and for mesoscale discussions the number active and the newest one\'s time. The drought map shows its valid date. Anything past its expiration turns amber with EXPIRED. This showed straight away that SPC\'s Day 4-8 outlook has not been reissued since 0953Z Dec 2 (SPC\'s own page says the same).',
+        '<b>Issue times on forecast products.</b> The panel list showed when the app loaded an outlook (14:37Z), which says nothing about how current it is. It now shows when each was <b>issued</b>: SPC Day 1-3 and probabilistic outlooks, Day 4-8, fire weather, WPC excessive rainfall, and for mesoscale discussions the number active and the newest one\'s time. The drought map shows its valid date. Anything past its expiration turns amber with EXPIRED.',
         '<b>Air quality: every monitor again.</b> The main AirNow query had been failing on every refresh (its time filter compared a date field to a number, which the service rejects), so the map was quietly running on a backup feed capped at the newest 8,000 rows, about 2,250 sites. The query is fixed and now returns about 2,600 sites. Large map-service queries (AirNow and river gauges) now also fetch every page instead of stopping at the server\'s record limit.'
     ]},
     { date: 'Dec 6, 2026 (update 5)', items: [

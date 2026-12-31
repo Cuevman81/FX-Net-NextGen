@@ -20,3 +20,9 @@ test('nothing requests the retired IEM address, whose redirect browsers block', 
         ...fs.readdirSync(path.join(root, 'api')).filter(f => f.endsWith('.py')).map(f => `api/${f}`)];
     files.forEach(f => assert.ok(!fs.readFileSync(path.join(root, f), 'utf8').includes('://mesonet.agron.iastate.edu'), f));
 });
+
+test('Day 4-8 reads the outlook folder, not the frozen /exper/day4-8/ copies', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+    assert.ok(src.includes('/products/outlook/day${d}otlk_prob.nolyr.geojson'));
+    assert.ok(!src.includes('/products/exper/day4-8/'));
+});
