@@ -1,0 +1,34 @@
+name: Daily feed check
+
+# Tests every data source the app reads and opens (or updates, or closes) one
+# issue. Broken feeds do not fail this job: a red run means the check itself
+# broke. Run it by hand from the Actions tab with "Run workflow".
+on:
+  schedule:
+    - cron: '23 13 * * *'   # 13:23Z daily, after the 12Z cycle; off the busy top of the hour
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: feed-check
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check every source
+        run: node scripts/feed-check.mjs --json results.json
+      - name: Open, update or close the issue
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/feed-issue.mjs results.json

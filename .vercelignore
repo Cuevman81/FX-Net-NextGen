@@ -1,5 +1,6 @@
 # Not part of the deployed site.
 tests/
+scripts/
 .github/
 server.py
 README.md
